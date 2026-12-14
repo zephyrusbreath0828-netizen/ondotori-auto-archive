@@ -131,7 +131,7 @@ export type AppStatus =
   | 'fetch_success'
   | 'fetch_failed';
 
-/* ===== v1.0.0: 月次アーカイブ ===== */
+/* ===== v1.0.1: 月次アーカイブ ===== */
 
 export interface DeviceView {
   id: string;

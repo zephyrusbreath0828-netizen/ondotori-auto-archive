@@ -82,7 +82,7 @@ export function LoginGate({ configured, sessionError, onLogin }: LoginGateProps)
         </div>
 
         <p className="mt-5 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-ink-mute">
-          v1.0.0 — monthly archive
+          v1.0.1 — monthly archive
         </p>
       </div>
     </div>

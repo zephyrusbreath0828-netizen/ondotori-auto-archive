@@ -75,12 +75,12 @@ import type {
 export const api = {
   session: () => request<SessionInfo>('/api/session'),
   login: (password: string) =>
-    request<{ authenticated: boolean }>('/api/login', {
+    request<{ authenticated: boolean }>('/api/session', {
       method: 'POST',
       body: JSON.stringify({ password }),
     }),
   logout: () =>
-    request<{ authenticated: boolean }>('/api/logout', { method: 'POST' }),
+    request<{ authenticated: boolean }>('/api/session', { method: 'DELETE' }),
   testConnection: (serial: string) =>
     request<TestResult>('/api/test-connection', {
       method: 'POST',
@@ -92,7 +92,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  /* ===== v1.0.0 ===== */
+  /* ===== v1.0.1 ===== */
   devices: () => request<{ devices: DeviceView[] }>('/api/devices'),
   createDevice: (input: {
     serialNumber: string;
@@ -112,18 +112,18 @@ export const api = {
   }) => request<{ device: DeviceView }>('/api/devices', { method: 'PATCH', body: JSON.stringify(input) }),
 
   summary: (year: number, month: number) =>
-    request<DashboardSummary>(`/api/archive/summary?year=${year}&month=${month}`),
+    request<DashboardSummary>(`/api/archive?action=summary&year=${year}&month=${month}`),
   runArchive: (input: { year?: number; month?: number; deviceIds?: string[]; jobId?: string }) =>
-    request<JobSummary>('/api/archive/run', { method: 'POST', body: JSON.stringify(input) }),
+    request<JobSummary>('/api/archive?action=run', { method: 'POST', body: JSON.stringify(input) }),
   retryArchive: (jobId: string) =>
-    request<JobSummary>('/api/archive/retry', { method: 'POST', body: JSON.stringify({ jobId }) }),
+    request<JobSummary>('/api/archive?action=retry', { method: 'POST', body: JSON.stringify({ jobId }) }),
   jobs: (limit = 20) =>
     request<{ jobs: import('../types').JobView[]; lastFinished: import('../types').JobView | null }>(
-      `/api/archive/jobs?limit=${limit}`,
+      `/api/archive?action=jobs&limit=${limit}`,
     ),
   rows: (input: { year: number; month: number; deviceId: string; offset?: number; limit?: number }) =>
     request<RowsPage>(
-      `/api/archive/rows?year=${input.year}&month=${input.month}&deviceId=${encodeURIComponent(
+      `/api/archive?action=rows&year=${input.year}&month=${input.month}&deviceId=${encodeURIComponent(
         input.deviceId,
       )}&offset=${input.offset ?? 0}&limit=${input.limit ?? 2000}`,
     ),

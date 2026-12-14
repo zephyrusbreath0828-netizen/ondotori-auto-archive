@@ -276,7 +276,7 @@ import していたため、Node は `/var/task/api/_lib/auth`（拡張子なし
 ### 修正内容
 | ファイル | 修正 |
 |---|---|
-| `api/session.ts` / `api/login.ts` / `api/logout.ts` / `api/observations.ts` / `api/test-connection.ts` / `api/_lib/auth.ts` | 相対 import に `.js` 拡張子を付与（例: `'./_lib/auth.js'`） |
+| `api/session.ts` / `api/observations.ts` / `api/test-connection.ts` / `api/_lib/auth.ts` | 相対 import に `.js` 拡張子を付与（例: `'./_lib/auth.js'`） |
 | `tsconfig.api.json` | `module` / `moduleResolution` を `NodeNext` に変更（拡張子なし import を型チェックで検出） |
 | `vercel.json` | `functions` の対象を `api/*.ts`（直下のハンドラのみ）に限定。`api/_lib/*` を関数として誤登録しない |
 | `package.json` | `engines.node` を Vercel が解釈できる `22.x` に変更 |
@@ -460,7 +460,7 @@ curl -H "Authorization: Bearer <CRON_SECRET>" "https://<あなたのドメイン
 
 | 区分 | 内容 |
 |---|---|
-| 追加API | `/api/devices`（GET/POST/PATCH）、`/api/archive/summary` `/run` `/jobs` `/retry` `/rows`、`/api/cron/monthly` `/resume` |
+| 追加API | `/api/devices`（GET/POST/PATCH）、`/api/archive`（GET: `action=summary|jobs|rows` / POST: `action=run|retry`）、`/api/cron/monthly` `/resume` |
 | 追加画面 | ホーム / 月次データ取得 / 月次アーカイブ / 機器管理 / 取得履歴（接続テストは既存UIを維持） |
 | 取得方式 | 7日単位ではなく**月全体を1リクエスト**（上限65,535件）。上限に達した場合のみ、返ってきた最古時刻を次の終端にして古い方向へ分割（取りこぼしなし） |
 | 境界対策 | 月初の1時間前〜月末の1時間後を重複取得し、保存時に対象月 [start, end) でフィルタ |
@@ -469,3 +469,55 @@ curl -H "Authorization: Bearer <CRON_SECRET>" "https://<あなたのドメイン
 | 時間制限対策 | 1回の呼び出しに時間予算（既定50秒）を設け、超えたら `cursor_to` を保存して中断。画面はポーリングで継続、Cron は自己呼び出し＋毎日の再開Cronで継続 |
 | レート制限対策 | `/devices/data` 呼び出しの間隔を3.2秒以上空ける（20回/60秒）。429 は15秒待って1回再試行 |
 | タイムゾーン | すべて JST で月初を計算（`Date.UTC(y, m-1, 1) - 9h`）。保存は UTC、表示は JST |
+
+---
+
+## 付録D. Serverless Functions を12個以下に統合（v1.0.1）
+
+### D-1. 発生していたエラー
+
+```
+Build Failed
+No more than 12 Serverless Functions can be added to a Deployment on the Hobby plan.
+```
+
+Vercel は `api/` 配下の「`_` で始まらない .ts ファイル」を1つずつ関数として数えます。`_lib/` は共有コードなので数えられません。v1.0.0 は **13個**で上限を1つ超えていました。
+
+### D-2. 統合前 → 統合後
+
+| 統合前（13個・上限超過） | 統合後（7個） |
+|---|---|
+| `api/login.ts` + `api/logout.ts` + `api/session.ts` | **`api/session.ts`**（GET=状態 / POST=ログイン / DELETE=ログアウト） |
+| `api/archive/summary.ts` + `run.ts` + `retry.ts` + `jobs.ts` + `rows.ts` | **`api/archive.ts`**（GET: `action=summary｜jobs｜rows` / POST: `action=run｜retry`） |
+| `api/test-connection.ts` | `api/test-connection.ts`（変更なし） |
+| `api/observations.ts` | `api/observations.ts`（変更なし） |
+| `api/devices.ts` | `api/devices.ts`（変更なし） |
+| `api/cron/monthly.ts` / `api/cron/resume.ts` | 変更なし（利用者操作と混同しないため分離を維持） |
+
+### D-3. 新しいURL
+
+| 用途 | 変更前 | 変更後 |
+|---|---|---|
+| セッション確認 | `GET /api/session` | `GET /api/session`（同じ） |
+| ログイン | `POST /api/login` | `POST /api/session` |
+| ログアウト | `POST /api/logout` | `DELETE /api/session` |
+| 集計 | `GET /api/archive/summary` | `GET /api/archive?action=summary` |
+| 取得履歴 | `GET /api/archive/jobs` | `GET /api/archive?action=jobs` |
+| 明細（CSV） | `GET /api/archive/rows` | `GET /api/archive?action=rows` |
+| 月次取得 | `POST /api/archive/run` | `POST /api/archive?action=run` |
+| 再実行 | `POST /api/archive/retry` | `POST /api/archive?action=retry` |
+| 自動取得（Cron） | `GET /api/cron/monthly` | 変更なし |
+| 自動取得の再開 | `GET /api/cron/resume` | 変更なし |
+
+画面側（`src/lib/api.ts`）はすべて新しいURLへ更新済みです。
+
+### D-4. 統合しても変えていないもの
+
+- `requireSession()`（HMAC署名Cookie検証・8時間・SameSite=Strict）
+- POST/PATCH/DELETE の `Origin` と `Host` 一致検証（403）
+- ログイン試行制限（8回/10分・同一IP）
+- `CRON_SECRET` の `Authorization: Bearer` 検証（不一致は401、未設定は503）
+- Supabase の Service Role Key はサーバー側のみ。ブラウザには一切返さない
+- 月次取得ロジック・CSV生成・機器管理・観測データ取得（`/api/observations` は無変更）
+
+Cron は利用者のセッションCookieでは実行できません（Bearer ヘッダのみ）。逆に管理APIは `CRON_SECRET` では実行できません（セッション必須）。両者は別経路のままです。

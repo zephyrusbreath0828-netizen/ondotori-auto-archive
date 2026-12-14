@@ -8,10 +8,6 @@
       "maxDuration": 60,
       "memory": 512
     },
-    "api/archive/*.ts": {
-      "maxDuration": 300,
-      "memory": 1024
-    },
     "api/cron/*.ts": {
       "maxDuration": 300,
       "memory": 1024

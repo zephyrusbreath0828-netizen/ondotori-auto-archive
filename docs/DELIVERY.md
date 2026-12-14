@@ -521,3 +521,177 @@ Vercel は `api/` 配下の「`_` で始まらない .ts ファイル」を1つ�
 - 月次取得ロジック・CSV生成・機器管理・観測データ取得（`/api/observations` は無変更）
 
 Cron は利用者のセッションCookieでは実行できません（Bearer ヘッダのみ）。逆に管理APIは `CRON_SECRET` では実行できません（セッション必須）。両者は別経路のままです。
+
+---
+
+## 付録E. Serverless Function を 1 個に統合（v1.0.0 / developブランチ）
+
+### E-1. なぜ 7 個でも失敗したか
+
+前回の統合で 7 個に減らしても同じエラーが出ていました。Vercel は `api/` 配下の `.ts` を機械的に数えるため、**develop 側に旧ファイルが1つでも残っていると数が増えます**（例: `api/archive/` を消し忘れると +5、`api/cron/` で +2）。数を「減らす」発想では再発します。今回は **数えるものが 1 個しかない構造**に変えました。
+
+### E-2. 統合後の構成
+
+| 統合前（7個） | 統合後（1個） |
+|---|---|
+| `api/session.ts` / `api/devices.ts` / `api/observations.ts` / `api/test-connection.ts` / `api/archive.ts` / `api/cron/monthly.ts` / `api/cron/resume.ts` | **`api/[...path].ts`（唯一のFunction）** |
+| `api/_lib/*`（8ファイル） | `src/server/lib/*` へ移動（Functionとして数えられない場所） |
+| — | `src/server/router.ts`（経路表と振り分け） |
+| — | `src/server/routes/{session,devices,webstorage,archive,cron}.ts` |
+
+`api/` に残るファイルは `[...path].ts` 1つだけです。`src/server/**` は Vite のビルド対象外（`tsconfig.json` の `exclude`）で、Function としても数えられません。
+
+### E-3. URL は変更なし（フロントエンド修正不要）
+
+| 用途 | パス | メソッド |
+|---|---|---|
+| セッション状態 | `/api/session` | GET |
+| ログイン | `/api/session`（互換: `/api/login`） | POST |
+| ログアウト | `/api/session`（互換: `/api/logout`） | DELETE |
+| 接続テスト | `/api/test-connection` | POST |
+| 観測データ | `/api/observations` | POST |
+| 機器管理 | `/api/devices`（互換: `/api/devices` のみ） | GET / POST / PATCH |
+| 集計 | `/api/archive?action=summary`（互換: `/api/archive/summary`） | GET |
+| 取得履歴 | `/api/archive?action=jobs`（互換: `/api/archive/jobs`） | GET |
+| 明細（CSV） | `/api/archive?action=rows`（互換: `/api/archive/rows`） | GET |
+| 月次取得 | `/api/archive?action=run`（互換: `/api/archive/run`） | POST |
+| 再実行 | `/api/archive?action=retry`（互換: `/api/archive/retry`） | POST |
+| 自動取得 | `/api/cron/monthly` | GET（Bearer必須） |
+| 再開の保険 | `/api/cron/resume` | GET（Bearer必須） |
+| 疎通確認 | `/api/health` | GET |
+
+catch-all 方式なので**パスの書き換えが起きず**、`req.query.path` に実際のセグメントが入ります。旧URLも経路表の別名として登録済みのため、フロントエンドの版が混在しても 404 になりません（`src/lib/api.ts` は現行URLのまま変更していません）。
+
+### E-4. vercel.json
+
+```json
+"functions": { "api/*.ts": { "maxDuration": 300 } }
+```
+
+- Hobby の最大実行時間は 300 秒（公式: Vercel Functions Limits）。月次取得の時間予算 50 秒＋自己呼び出しに十分な余裕があります。
+- `memory` は指定していません。Hobby は 2GB 固定のため、指定しても意味がありません。
+- `crons` は `/api/cron/monthly`（`0 0 1 * *`）と `/api/cron/resume`（`0 3 * * *`）のまま変更なし。
+
+### E-5. セキュリティ（経路ごとに分離）
+
+| 経路 | 認証 | 未認証時 |
+|---|---|---|
+| `/api/session` GET | なし（状態のみ返す。値は含めない） | 200 |
+| `/api/session` POST/DELETE | パスワード / Cookie | 401 / 200 |
+| `/api/devices` `/api/archive` | セッションCookie（＋書き込みは Origin 一致） | 401 / 403 |
+| `/api/observations` `/api/test-connection` | セッションCookie | 401 |
+| `/api/cron/*` | `Authorization: Bearer $CRON_SECRET` **のみ** | 401（未設定なら503） |
+
+Cron は Cookie では実行できず、管理APIは CRON_SECRET では実行できません。関数が1つになっても認証の入口は経路ごとに独立しています。
+
+### E-6. 万一 catch-all が解決されない場合
+
+`api/[...path].ts` が Function として認識されない環境では、`api/[...path].ts` を `api/index.ts` に改名し、`vercel.json` に次を追加してください（この場合パスは `req.query.original` で受けます）。
+
+```json
+"rewrites": [
+  { "source": "/api/:path*", "destination": "/api/index?original=:path*" },
+  { "source": "/((?!api/).*)", "destination": "/index.html" }
+]
+```
+
+---
+
+## 付録F. 単一関数の入口を `api/index.ts` に変更（developブランチ）
+
+### F-1. `api/[...path].ts` をそのまま使わなかった理由
+
+`[...path]` というブラケット記法の catch-all は **Next.js のルーティング規約**です。本プロジェクトは Vite 構成なので、Vercel は `api/` 配下のファイル名を**そのままパスとして扱います**。つまり `api/[...path].ts` は `/api/[...path]` という1本のURLになり、`/api/session` も `/api/cron/monthly` も到達しません（デプロイは通っても全APIが404になります）。
+
+Vercel の公式ドキュメント（Functions / Node.js ランタイム）も、`api/` 直下に**単一のエントリーポイント**を置き、**rewrites で関連パスをその関数へ送る**構成を推奨しています。
+
+> "Vercel creates a separate function for each supported source file in the root `api/` directory. ... define a single `fetch` handler that receives requests for all HTTP methods and routes them by URL pathname. Keep shared utilities and route modules outside `api/` and import them from your function entry point."
+> — [Vercel Docs: Node.js runtime](https://vercel.com/docs/functions/runtimes/node-js)
+
+そのため入口だけ `api/index.ts` に変更し、**ルーター本体（`src/server/router.ts`）と経路表はそのまま**使います。要件「統合APIの入口を維持」は、`/api/*` の全リクエストを1関数で受ける構成として維持しています（ファイル名のみ変更）。
+
+### F-2. vercel.json の変更点
+
+```json
+"functions": { "api/index.ts": { "maxDuration": 300 } },
+"rewrites": [
+  { "source": "/api/:path*", "destination": "/api/index?path=:path*" },
+  { "source": "/((?!api/).*)", "destination": "/index.html" }
+]
+```
+
+- `/api/:path*` → `/api/index?path=:path*` により、`/api/session` は `path=session`、`/api/cron/monthly` は `path=cron/monthly` として単一関数に届きます。
+- SPA 用 rewrite は `api/` を除外したまま（API が index.html に吸われない）。
+- `crons` の2件（`/api/cron/monthly`、`/api/cron/resume`）は**変更なし**。Cron も同じ rewrite を通ります。
+- `memory` は指定しません（Hobby は 2GB 固定）。
+
+### F-3. 削除対象ファイル（GitHub 上で明示的に消す）
+
+| # | パス | 移行先 |
+|---|---|---|
+| 1 | `api/login.ts` | `src/server/routes/session.ts`（経路表 `/login`） |
+| 2 | `api/logout.ts` | 同上（`/logout`） |
+| 3 | `api/session.ts` | 同上（`/session`） |
+| 4 | `api/devices.ts` | `src/server/routes/devices.ts` |
+| 5 | `api/observations.ts` | `src/server/routes/webstorage.ts` |
+| 6 | `api/test-connection.ts` | 同上 |
+| 7 | `api/archive.ts` | `src/server/routes/archive.ts` |
+| 8 | `api/archive/summary.ts` | 同上（`/archive/summary`・`?action=summary`） |
+| 9 | `api/archive/jobs.ts` | 同上 |
+| 10 | `api/archive/rows.ts` | 同上 |
+| 11 | `api/archive/run.ts` | 同上 |
+| 12 | `api/archive/retry.ts` | 同上 |
+| 13 | `api/cron/monthly.ts` | `src/server/routes/cron.ts` |
+| 14 | `api/cron/resume.ts` | 同上 |
+| 15 | `api/_lib/*`（8ファイル） | `src/server/lib/*`（ロジック無変更） |
+| 16 | `api/[...path].ts` | `api/index.ts`（名称変更） |
+
+削除後に `api/` に残るのは **`api/index.ts` の1ファイルだけ**です。
+
+### F-4. GitHub 上で確実に削除する手順
+
+ローカルで消しても、コミットに含まれなければ GitHub には残ります。**`git rm` を使う**のが確実です（作業ツリーから消すだけでなく、削除をインデックスに記録します）。
+
+```bash
+cd ~/ondotori-auto-archive
+git checkout develop
+git pull origin develop
+
+bash scripts/purge-legacy-api.sh ~/ondotori-auto-archive
+```
+
+手動で行う場合:
+
+```bash
+git rm -f api/login.ts api/logout.ts api/session.ts api/devices.ts \
+          api/observations.ts api/test-connection.ts api/archive.ts \
+          api/archive/summary.ts api/archive/jobs.ts api/archive/rows.ts \
+          api/archive/run.ts api/archive/retry.ts \
+          api/cron/monthly.ts api/cron/resume.ts
+git rm -r -f api/_lib api/archive api/cron
+git rm -f "api/[...path].ts"
+git commit -m "chore(develop): remove legacy API entry points"
+git push origin develop
+```
+
+push 後に GitHub 側で残っていないか確認:
+
+```bash
+gh api repos/{owner}/{repo}/contents/api?ref=develop --jq '.[].name'
+# => index.ts だけが返ればOK
+
+gh api repos/{owner}/{repo}/contents/api/cron?ref=develop   # 404 なら削除済み
+gh api repos/{owner}/{repo}/contents/api/_lib?ref=develop   # 404 なら削除済み
+```
+
+Web UI で消す場合は、`api/` の各ファイルを開いて「Delete file」→ develop にコミット、を繰り返します（`api/archive/`・`api/cron/`・`api/_lib/` の各ファイルも同様）。ディレクトリごと消す操作は Web UI には無いため、ファイル単位で消してください。
+
+### F-5. 確認コマンド
+
+```bash
+find api -name '*.ts' | sort          # api/index.ts のみ
+find api -name '*.ts' | wc -l         # 1
+npm run typecheck && npm run build    # どちらも成功
+```
+
+Vercel のビルドログでは `api/index` の1関数だけがビルドされ、`No more than 12 Serverless Functions` は解消します。

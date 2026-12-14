@@ -27,19 +27,30 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 unzip -q "$ZIP" -d "$TMP"
 
-cp "$TMP/api/session.ts"        api/session.ts
-cp "$TMP/api/archive.ts"        api/archive.ts
-cp "$TMP/src/lib/api.ts"        src/lib/api.ts
-cp "$TMP/vercel.json"           vercel.json
-cp "$TMP/package.json"          package.json
-cp "$TMP/package-lock.json"     package-lock.json
-cp "$TMP/docs/DELIVERY.md"      docs/DELIVERY.md
+# 単一関数エントリ
+mkdir -p api
+rm -rf api/_lib api/cron api/archive
+rm -f api/session.ts api/devices.ts api/observations.ts api/test-connection.ts api/archive.ts api/login.ts api/logout.ts "api/[...path].ts"
+cp "$TMP/api/index.ts" api/index.ts
 
-git rm -r --quiet api/archive api/login.ts api/logout.ts
+# サーバー実装
+rm -rf src/server
+mkdir -p src/server/lib src/server/routes
+cp -r "$TMP/src/server/." src/server/
 
-echo "--- 関数数（12以下であること） ---"
+# 設定・ドキュメント
+cp "$TMP/vercel.json" vercel.json
+cp "$TMP/tsconfig.json" tsconfig.json
+cp "$TMP/tsconfig.api.json" tsconfig.api.json
+cp "$TMP/package.json" package.json
+cp "$TMP/package-lock.json" package-lock.json
+cp "$TMP/src/lib/api.ts" src/lib/api.ts
+cp "$TMP/docs/DELIVERY.md" docs/DELIVERY.md
+
+echo "--- api/ の中身（Serverless Function は 1 個） ---"
+find api -name '*.ts' | sort
 COUNT=$(find api -name '*.ts' -not -path 'api/_lib/*' | wc -l | tr -d ' ')
-echo "$COUNT"
+echo "Functions: $COUNT"
 if [ "$COUNT" -gt 12 ]; then echo "中止: 関数が12個を超えています" >&2; exit 1; fi
 
 npm install
@@ -47,7 +58,7 @@ npm run typecheck
 npm run build
 
 git add -A
-git commit -m "fix(develop): consolidate serverless functions 13 -> ${COUNT} for Vercel Hobby limit"
+git commit -m "fix(develop): single serverless function router (api/[...path].ts + src/server)"
 git push origin develop
 
 echo "完了: develop にプッシュしました。main / backup-v1.0.0 は未変更です。"

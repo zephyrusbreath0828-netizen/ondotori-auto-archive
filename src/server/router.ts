@@ -1,0 +1,161 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { fail, ok } from './lib/http.js';
+import { login, logout, sessionStatus } from './routes/session.js';
+import { createOrUpdateDevice, listDevices } from './routes/devices.js';
+import { fetchObservations, testConnection } from './routes/webstorage.js';
+import {
+  archiveJobs,
+  archiveRetry,
+  archiveRows,
+  archiveRun,
+  archiveSummary,
+} from './routes/archive.js';
+import { cronMonthly, cronResume } from './routes/cron.js';
+
+/**
+ * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
+ * Serverless Function は 1 個（api/[...path].ts）だけで済む。
+ */
+
+type Handler = (req: VercelRequest, res: VercelResponse) => Promise<void> | void;
+
+interface Route {
+  methods: string[];
+  run: Handler;
+}
+
+function segmentsOf(req: VercelRequest): string[] {
+  const query = req.query as Record<string, unknown>;
+  const raw = query.path ?? query['...path'];
+  const list = Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' ? raw.split('/') : [];
+
+  if (list.length === 0) {
+    // vercel.json の rewrite を通らない実行環境（ローカル検証など）向けの保険
+    const url = typeof req.url === 'string' ? req.url : '';
+    const pathname = url.split('?')[0] ?? '';
+    const stripped = pathname.replace(/^\/api\/?/, '');
+    return stripped
+      .split('/')
+      .map((part) => {
+        try {
+          return decodeURIComponent(part).trim();
+        } catch {
+          return part.trim();
+        }
+      })
+      .filter(Boolean);
+  }
+
+  return list
+    .map((part) => {
+      try {
+        return decodeURIComponent(part).trim();
+      } catch {
+        return part.trim();
+      }
+    })
+    .filter(Boolean);
+}
+
+const deviceRoute: Handler = (req, res) =>
+  req.method === 'GET' ? listDevices(req, res) : createOrUpdateDevice(req, res);
+
+/**
+ * 経路表。旧URL（v1.0.0 の /api/archive/run など）も受け付けるため、
+ * フロントエンドの版に関わらず 404 にならない。
+ */
+const ROUTES: Record<string, Route> = {
+  '/health': { methods: ['GET'], run: (_req, res) => ok(res, { status: 'ok', router: 'single-function' }) },
+
+  '/session': { methods: ['GET', 'POST', 'DELETE'], run: sessionRouter },
+  '/login': { methods: ['POST'], run: login },
+  '/logout': { methods: ['POST', 'DELETE'], run: logout },
+
+  '/test-connection': { methods: ['POST'], run: testConnection },
+  '/observations': { methods: ['POST'], run: fetchObservations },
+
+  '/devices': { methods: ['GET', 'POST', 'PATCH'], run: deviceRoute },
+
+  '/archive': { methods: ['GET', 'POST'], run: archiveRouter },
+  '/archive/summary': { methods: ['GET'], run: (req, res) => archiveSummary(req, res) },
+  '/archive/jobs': { methods: ['GET'], run: (req, res) => archiveJobs(req, res) },
+  '/archive/rows': { methods: ['GET'], run: (req, res) => archiveRows(req, res) },
+  '/archive/run': { methods: ['POST'], run: (req, res) => archiveRun(req, res) },
+  '/archive/retry': { methods: ['POST'], run: (req, res) => archiveRetry(req, res) },
+
+  '/cron/monthly': { methods: ['GET'], run: cronMonthly },
+  '/cron/resume': { methods: ['GET'], run: cronResume },
+};
+
+function sessionRouter(req: VercelRequest, res: VercelResponse): Promise<void> | void {
+  if (req.method === 'GET') return sessionStatus(req, res);
+  if (req.method === 'POST') return login(req, res);
+  return logout(req, res);
+}
+
+function archiveRouter(req: VercelRequest, res: VercelResponse): Promise<void> | void {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const action =
+    typeof body.action === 'string'
+      ? body.action
+      : typeof req.query.action === 'string'
+        ? req.query.action
+        : '';
+
+  if (req.method === 'GET') {
+    if (action === '' || action === 'summary') return archiveSummary(req, res);
+    if (action === 'jobs') return archiveJobs(req, res);
+    if (action === 'rows') return archiveRows(req, res);
+    fail(res, 400, {
+      kind: 'validation',
+      message: '不明な操作です。action には summary / jobs / rows を指定してください。',
+    });
+    return;
+  }
+
+  if (action === '' || action === 'run') return archiveRun(req, res);
+  if (action === 'retry') return archiveRetry(req, res);
+  fail(res, 400, {
+    kind: 'validation',
+    message: '不明な操作です。action には run / retry を指定してください。',
+  });
+}
+
+export async function handleApiRequest(req: VercelRequest, res: VercelResponse): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const path = `/${segmentsOf(req).join('/')}`;
+  const route = ROUTES[path];
+
+  if (!route) {
+    fail(res, 404, {
+      kind: 'validation',
+      message: 'APIのパスが見つかりません。',
+      hint: '利用できるパスは /api/session, /api/devices, /api/observations, /api/test-connection, /api/archive, /api/cron/monthly, /api/cron/resume です。',
+    });
+    return;
+  }
+
+  const allowed = method === 'HEAD' ? 'GET' : method;
+  if (!route.methods.includes(allowed)) {
+    res.setHeader('Allow', route.methods.join(', '));
+    fail(res, 405, {
+      kind: 'validation',
+      message: 'このHTTPメソッドは許可されていません。',
+      hint: `許可されているメソッド: ${route.methods.join(', ')}`,
+    });
+    return;
+  }
+
+  try {
+    await route.run(req, res);
+  } catch (error) {
+    // 想定外の例外もJSONで返す（HTMLエラーページを返さない）
+    if (!res.writableEnded) {
+      fail(res, 500, {
+        kind: 'upstream',
+        message: 'サーバー内部でエラーが発生しました。',
+        hint: error instanceof Error ? error.message : undefined,
+      });
+    }
+  }
+}

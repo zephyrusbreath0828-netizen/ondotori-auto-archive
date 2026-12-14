@@ -521,3 +521,76 @@ Vercel は `api/` 配下の「`_` で始まらない .ts ファイル」を1つ�
 - 月次取得ロジック・CSV生成・機器管理・観測データ取得（`/api/observations` は無変更）
 
 Cron は利用者のセッションCookieでは実行できません（Bearer ヘッダのみ）。逆に管理APIは `CRON_SECRET` では実行できません（セッション必須）。両者は別経路のままです。
+
+---
+
+## 付録E. Serverless Function を 1 個に統合（v1.0.0 / developブランチ）
+
+### E-1. なぜ 7 個でも失敗したか
+
+前回の統合で 7 個に減らしても同じエラーが出ていました。Vercel は `api/` 配下の `.ts` を機械的に数えるため、**develop 側に旧ファイルが1つでも残っていると数が増えます**（例: `api/archive/` を消し忘れると +5、`api/cron/` で +2）。数を「減らす」発想では再発します。今回は **数えるものが 1 個しかない構造**に変えました。
+
+### E-2. 統合後の構成
+
+| 統合前（7個） | 統合後（1個） |
+|---|---|
+| `api/session.ts` / `api/devices.ts` / `api/observations.ts` / `api/test-connection.ts` / `api/archive.ts` / `api/cron/monthly.ts` / `api/cron/resume.ts` | **`api/[...path].ts`（唯一のFunction）** |
+| `api/_lib/*`（8ファイル） | `src/server/lib/*` へ移動（Functionとして数えられない場所） |
+| — | `src/server/router.ts`（経路表と振り分け） |
+| — | `src/server/routes/{session,devices,webstorage,archive,cron}.ts` |
+
+`api/` に残るファイルは `[...path].ts` 1つだけです。`src/server/**` は Vite のビルド対象外（`tsconfig.json` の `exclude`）で、Function としても数えられません。
+
+### E-3. URL は変更なし（フロントエンド修正不要）
+
+| 用途 | パス | メソッド |
+|---|---|---|
+| セッション状態 | `/api/session` | GET |
+| ログイン | `/api/session`（互換: `/api/login`） | POST |
+| ログアウト | `/api/session`（互換: `/api/logout`） | DELETE |
+| 接続テスト | `/api/test-connection` | POST |
+| 観測データ | `/api/observations` | POST |
+| 機器管理 | `/api/devices`（互換: `/api/devices` のみ） | GET / POST / PATCH |
+| 集計 | `/api/archive?action=summary`（互換: `/api/archive/summary`） | GET |
+| 取得履歴 | `/api/archive?action=jobs`（互換: `/api/archive/jobs`） | GET |
+| 明細（CSV） | `/api/archive?action=rows`（互換: `/api/archive/rows`） | GET |
+| 月次取得 | `/api/archive?action=run`（互換: `/api/archive/run`） | POST |
+| 再実行 | `/api/archive?action=retry`（互換: `/api/archive/retry`） | POST |
+| 自動取得 | `/api/cron/monthly` | GET（Bearer必須） |
+| 再開の保険 | `/api/cron/resume` | GET（Bearer必須） |
+| 疎通確認 | `/api/health` | GET |
+
+catch-all 方式なので**パスの書き換えが起きず**、`req.query.path` に実際のセグメントが入ります。旧URLも経路表の別名として登録済みのため、フロントエンドの版が混在しても 404 になりません（`src/lib/api.ts` は現行URLのまま変更していません）。
+
+### E-4. vercel.json
+
+```json
+"functions": { "api/*.ts": { "maxDuration": 300 } }
+```
+
+- Hobby の最大実行時間は 300 秒（公式: Vercel Functions Limits）。月次取得の時間予算 50 秒＋自己呼び出しに十分な余裕があります。
+- `memory` は指定していません。Hobby は 2GB 固定のため、指定しても意味がありません。
+- `crons` は `/api/cron/monthly`（`0 0 1 * *`）と `/api/cron/resume`（`0 3 * * *`）のまま変更なし。
+
+### E-5. セキュリティ（経路ごとに分離）
+
+| 経路 | 認証 | 未認証時 |
+|---|---|---|
+| `/api/session` GET | なし（状態のみ返す。値は含めない） | 200 |
+| `/api/session` POST/DELETE | パスワード / Cookie | 401 / 200 |
+| `/api/devices` `/api/archive` | セッションCookie（＋書き込みは Origin 一致） | 401 / 403 |
+| `/api/observations` `/api/test-connection` | セッションCookie | 401 |
+| `/api/cron/*` | `Authorization: Bearer $CRON_SECRET` **のみ** | 401（未設定なら503） |
+
+Cron は Cookie では実行できず、管理APIは CRON_SECRET では実行できません。関数が1つになっても認証の入口は経路ごとに独立しています。
+
+### E-6. 万一 catch-all が解決されない場合
+
+`api/[...path].ts` が Function として認識されない環境では、`api/[...path].ts` を `api/index.ts` に改名し、`vercel.json` に次を追加してください（この場合パスは `req.query.original` で受けます）。
+
+```json
+"rewrites": [
+  { "source": "/api/:path*", "destination": "/api/index?original=:path*" },
+  { "source": "/((?!api/).*)", "destination": "/index.html" }
+]
+```

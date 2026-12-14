@@ -594,3 +594,104 @@ Cron は Cookie では実行できず、管理APIは CRON_SECRET では実行で
   { "source": "/((?!api/).*)", "destination": "/index.html" }
 ]
 ```
+
+---
+
+## 付録F. 単一関数の入口を `api/index.ts` に変更（developブランチ）
+
+### F-1. `api/[...path].ts` をそのまま使わなかった理由
+
+`[...path]` というブラケット記法の catch-all は **Next.js のルーティング規約**です。本プロジェクトは Vite 構成なので、Vercel は `api/` 配下のファイル名を**そのままパスとして扱います**。つまり `api/[...path].ts` は `/api/[...path]` という1本のURLになり、`/api/session` も `/api/cron/monthly` も到達しません（デプロイは通っても全APIが404になります）。
+
+Vercel の公式ドキュメント（Functions / Node.js ランタイム）も、`api/` 直下に**単一のエントリーポイント**を置き、**rewrites で関連パスをその関数へ送る**構成を推奨しています。
+
+> "Vercel creates a separate function for each supported source file in the root `api/` directory. ... define a single `fetch` handler that receives requests for all HTTP methods and routes them by URL pathname. Keep shared utilities and route modules outside `api/` and import them from your function entry point."
+> — [Vercel Docs: Node.js runtime](https://vercel.com/docs/functions/runtimes/node-js)
+
+そのため入口だけ `api/index.ts` に変更し、**ルーター本体（`src/server/router.ts`）と経路表はそのまま**使います。要件「統合APIの入口を維持」は、`/api/*` の全リクエストを1関数で受ける構成として維持しています（ファイル名のみ変更）。
+
+### F-2. vercel.json の変更点
+
+```json
+"functions": { "api/index.ts": { "maxDuration": 300 } },
+"rewrites": [
+  { "source": "/api/:path*", "destination": "/api/index?path=:path*" },
+  { "source": "/((?!api/).*)", "destination": "/index.html" }
+]
+```
+
+- `/api/:path*` → `/api/index?path=:path*` により、`/api/session` は `path=session`、`/api/cron/monthly` は `path=cron/monthly` として単一関数に届きます。
+- SPA 用 rewrite は `api/` を除外したまま（API が index.html に吸われない）。
+- `crons` の2件（`/api/cron/monthly`、`/api/cron/resume`）は**変更なし**。Cron も同じ rewrite を通ります。
+- `memory` は指定しません（Hobby は 2GB 固定）。
+
+### F-3. 削除対象ファイル（GitHub 上で明示的に消す）
+
+| # | パス | 移行先 |
+|---|---|---|
+| 1 | `api/login.ts` | `src/server/routes/session.ts`（経路表 `/login`） |
+| 2 | `api/logout.ts` | 同上（`/logout`） |
+| 3 | `api/session.ts` | 同上（`/session`） |
+| 4 | `api/devices.ts` | `src/server/routes/devices.ts` |
+| 5 | `api/observations.ts` | `src/server/routes/webstorage.ts` |
+| 6 | `api/test-connection.ts` | 同上 |
+| 7 | `api/archive.ts` | `src/server/routes/archive.ts` |
+| 8 | `api/archive/summary.ts` | 同上（`/archive/summary`・`?action=summary`） |
+| 9 | `api/archive/jobs.ts` | 同上 |
+| 10 | `api/archive/rows.ts` | 同上 |
+| 11 | `api/archive/run.ts` | 同上 |
+| 12 | `api/archive/retry.ts` | 同上 |
+| 13 | `api/cron/monthly.ts` | `src/server/routes/cron.ts` |
+| 14 | `api/cron/resume.ts` | 同上 |
+| 15 | `api/_lib/*`（8ファイル） | `src/server/lib/*`（ロジック無変更） |
+| 16 | `api/[...path].ts` | `api/index.ts`（名称変更） |
+
+削除後に `api/` に残るのは **`api/index.ts` の1ファイルだけ**です。
+
+### F-4. GitHub 上で確実に削除する手順
+
+ローカルで消しても、コミットに含まれなければ GitHub には残ります。**`git rm` を使う**のが確実です（作業ツリーから消すだけでなく、削除をインデックスに記録します）。
+
+```bash
+cd ~/ondotori-auto-archive
+git checkout develop
+git pull origin develop
+
+bash scripts/purge-legacy-api.sh ~/ondotori-auto-archive
+```
+
+手動で行う場合:
+
+```bash
+git rm -f api/login.ts api/logout.ts api/session.ts api/devices.ts \
+          api/observations.ts api/test-connection.ts api/archive.ts \
+          api/archive/summary.ts api/archive/jobs.ts api/archive/rows.ts \
+          api/archive/run.ts api/archive/retry.ts \
+          api/cron/monthly.ts api/cron/resume.ts
+git rm -r -f api/_lib api/archive api/cron
+git rm -f "api/[...path].ts"
+git commit -m "chore(develop): remove legacy API entry points"
+git push origin develop
+```
+
+push 後に GitHub 側で残っていないか確認:
+
+```bash
+gh api repos/{owner}/{repo}/contents/api?ref=develop --jq '.[].name'
+# => index.ts だけが返ればOK
+
+gh api repos/{owner}/{repo}/contents/api/cron?ref=develop   # 404 なら削除済み
+gh api repos/{owner}/{repo}/contents/api/_lib?ref=develop   # 404 なら削除済み
+```
+
+Web UI で消す場合は、`api/` の各ファイルを開いて「Delete file」→ develop にコミット、を繰り返します（`api/archive/`・`api/cron/`・`api/_lib/` の各ファイルも同様）。ディレクトリごと消す操作は Web UI には無いため、ファイル単位で消してください。
+
+### F-5. 確認コマンド
+
+```bash
+find api -name '*.ts' | sort          # api/index.ts のみ
+find api -name '*.ts' | wc -l         # 1
+npm run typecheck && npm run build    # どちらも成功
+```
+
+Vercel のビルドログでは `api/index` の1関数だけがビルドされ、`No more than 12 Serverless Functions` は解消します。

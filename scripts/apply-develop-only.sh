@@ -30,8 +30,8 @@ unzip -q "$ZIP" -d "$TMP"
 # 単一関数エントリ
 mkdir -p api
 rm -rf api/_lib api/cron api/archive
-rm -f api/session.ts api/devices.ts api/observations.ts api/test-connection.ts api/archive.ts
-cp "$TMP/api/[...path].ts" "api/[...path].ts"
+rm -f api/session.ts api/devices.ts api/observations.ts api/test-connection.ts api/archive.ts api/login.ts api/logout.ts "api/[...path].ts"
+cp "$TMP/api/index.ts" api/index.ts
 
 # サーバー実装
 rm -rf src/server

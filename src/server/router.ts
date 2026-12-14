@@ -25,9 +25,36 @@ interface Route {
 }
 
 function segmentsOf(req: VercelRequest): string[] {
-  const raw = (req.query as Record<string, unknown>).path;
+  const query = req.query as Record<string, unknown>;
+  const raw = query.path ?? query['...path'];
   const list = Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' ? raw.split('/') : [];
-  return list.map((part) => part.trim()).filter(Boolean);
+
+  if (list.length === 0) {
+    // vercel.json の rewrite を通らない実行環境（ローカル検証など）向けの保険
+    const url = typeof req.url === 'string' ? req.url : '';
+    const pathname = url.split('?')[0] ?? '';
+    const stripped = pathname.replace(/^\/api\/?/, '');
+    return stripped
+      .split('/')
+      .map((part) => {
+        try {
+          return decodeURIComponent(part).trim();
+        } catch {
+          return part.trim();
+        }
+      })
+      .filter(Boolean);
+  }
+
+  return list
+    .map((part) => {
+      try {
+        return decodeURIComponent(part).trim();
+      } catch {
+        return part.trim();
+      }
+    })
+    .filter(Boolean);
 }
 
 const deviceRoute: Handler = (req, res) =>

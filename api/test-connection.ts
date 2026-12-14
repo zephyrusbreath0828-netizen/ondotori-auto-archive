@@ -71,8 +71,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   if (!credentials.values) {
     fail(res, 500, {
       kind: 'config',
-      message: 'APIキーなどの環境変数が未設定のため、接続テストを実行できません。',
-      hint: `未設定: ${credentials.missing.join(', ')}`,
+      message: 'T&D APIの認証情報が不足しています（APIキーだけでは認証できません）。',
+      hint: credentials.problems
+        .map((problem) => `${problem.name}: ${problem.reason}`)
+        .join(' / '),
     });
     return;
   }

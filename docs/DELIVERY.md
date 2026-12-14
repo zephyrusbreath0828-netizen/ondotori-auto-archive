@@ -290,3 +290,56 @@ import していたため、Node は `/var/task/api/_lib/auth`（拡張子なし
 2. 発行 URL を開く → ログイン画面が表示される（500 にならない）
 3. `APP_LOGIN_PASSWORD` の値でログイン → 「02 接続ステータス」まで進める
 4. 誤ったパスワードで 401（「パスワードが正しくありません。」）になることを確認
+
+---
+
+## 付録B: `ONDOTORI_LOGIN_ID` / `ONDOTORI_LOGIN_PASS` は省略できない（v0.1.2）
+
+### 結論
+T&D おんどとり WebStorage 公開API は **APIキーだけでは認証できません**。`api-key`・`login-id`・`login-pass` の
+**3点すべてが必須**です。したがって v0.1.2 でも環境変数チェックは削除していません（削除すると API が必ず 400 を返します）。
+
+### 根拠（公式ドキュメント）
+1. [API KEYの取得](https://ondotori.webstorage.jp/docs/api/authentication/auth_apikey.html)
+   > API KEYは、公開APIを利用する場合に必要な鍵です。**API KEYとログインID、パスワードを送信することで、各APIを利用できるようになります。**
+2. [はじめにお読みください](https://ondotori.webstorage.jp/docs/api/)
+   > 取得した**APIキーと利用者ID(もしくは参照専用ID)とパスワード**を使って、ご希望のAPIへアクセスしてください。
+   （リクエスト例も `api-key` / `login-id` / `login-pass` の3点を送信している）
+3. [現在値の取得 — リクエストパラメータ](https://ondotori.webstorage.jp/docs/api/reference/devices_device.html)
+
+   | パラメータ名 | 型 | 要否 | 説明 |
+   |---|---|---|---|
+   | api-key | string(45文字) | **必須** | 取得済みのAPI KEY |
+   | login-id | string(8文字) | **必須** | 利用者ID。参照専用IDでも可。 |
+   | login-pass | string(4~16文字) | **必須** | 上記利用者IDに対するパスワード。 |
+
+4. [エラーコード一覧](https://ondotori.webstorage.jp/docs/api/errorcodes.html)
+   - `400` … パラメータの**不足・形式違い**
+   - `401` … 「指定された**API KEY、ログインID、パスワードのいずれか**に間違いがある場合」
+
+### 実測（サンドボックスから公式APIへリクエスト）
+| 送信内容 | 結果 |
+|---|---|
+| `api-key` のみ（login-id / login-pass なし） | `HTTP 400`（パラメータ不足） |
+| `api-key` + `login-id` のみ | `HTTP 400`（パラメータ不足） |
+| 3点すべて（ダミー値） | `HTTP 400`（形式検証が認証より先に走るため、偽の鍵では401に到達しない） |
+
+→ **`api-key` だけの構成では、いかなる場合もデータは取得できません。**
+
+### 何を設定すればよいか
+- `ONDOTORI_LOGIN_ID` … WebStorage の**利用者ID（8文字）**。参照専用ID（8文字）でも可。
+- `ONDOTORI_LOGIN_PASS` … その**利用者IDに対するパスワード（4〜16文字）**。
+- ※ `APP_LOGIN_PASSWORD`（このアプリのログインパスワード）とは**別物**です。混同に注意。
+- 参照専用IDを使う場合、WebStorage 管理画面で参照専用IDを発行し、対象機器の参照権限を付与しておく必要があります。
+
+### v0.1.2 で追加した診断
+環境変数が「未設定」なのか「形式違い」なのかを画面に表示するようにしました（**値は表示しません**。文字数のみ）。
+
+| 変数 | 期待する形式 |
+|---|---|
+| `ONDOTORI_API_KEY` | 45文字 |
+| `ONDOTORI_LOGIN_ID` | 8文字 |
+| `ONDOTORI_LOGIN_PASS` | 4〜16文字 |
+
+空白・改行の混入（コピー時の事故）も検出します。形式が合わないまま送信すると API は `400` を返し、
+原因が分かりにくくなるため、送信前に弾いています。

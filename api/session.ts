@@ -15,16 +15,15 @@ export default function handler(req: VercelRequest, res: VercelResponse): void {
   if (!allowMethods(res, req.method, ['GET'])) return;
 
   const credentials = readCredentials();
-  const env = {
-    apiKey: Boolean(credentials.values?.apiKey),
-    loginId: Boolean(credentials.values?.loginId),
-    loginPass: Boolean(credentials.values?.loginPass),
-  };
+  // 「設定済みか」は形式の正否と切り離して判定する（形式違いは envProblems で別途報告）
+  const env = credentials.present;
 
   ok(res, {
     authenticated: isAuthenticated(req),
     configured: isAccessControlConfigured(),
     expiresAt: sessionExpiry(req),
     env,
+    // 「未設定」と「形式違い」を区別して返す。値は含めない。
+    envProblems: credentials.problems.map((problem) => `${problem.name}: ${problem.reason}`),
   });
 }

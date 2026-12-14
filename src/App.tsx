@@ -160,6 +160,8 @@ export default function App() {
     downloadCsv(csvFileName(observation), buildObservationCsv(observation));
   };
 
+  const envProblems = useMemo(() => session?.envProblems ?? [], [session]);
+
   const missingEnv = useMemo(() => {
     if (!session) return [] as string[];
     const missing: string[] = [];
@@ -217,7 +219,7 @@ export default function App() {
               API env {missingEnv.length === 0 ? 'ready' : 'missing'}
             </span>
             <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute md:inline">
-              v0.1
+              v0.1.2
             </span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
@@ -241,14 +243,33 @@ export default function App() {
           </p>
         </div>
 
-        {missingEnv.length > 0 && (
+        {(missingEnv.length > 0 || envProblems.length > 0) && (
           <div className="mb-4">
             <Notice
               tone="warning"
-              title="Vercel の環境変数が未設定です"
+              title="T&D API の認証情報が不足しています"
               meta={missingEnv}
             >
-              Vercel の Project Settings → Environment Variables に登録し、再デプロイしてください。値はこの画面には表示されません。
+              <p>
+                公式APIは <code className="font-mono">api-key</code>・
+                <code className="font-mono">login-id</code>・
+                <code className="font-mono">login-pass</code> の3点が必須です（APIキーだけでは認証できません）。
+                Vercel の Project Settings → Environment Variables に登録し、再デプロイしてください。
+                <code className="font-mono">login-id</code> は WebStorage の利用者ID（8文字）または参照専用ID、
+                <code className="font-mono">login-pass</code> はそのパスワードです。値はこの画面には表示されません。
+              </p>
+              {envProblems.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {envProblems.map((problem) => (
+                    <li key={problem} className="flex gap-2">
+                      <span className="mt-[6px] h-1 w-1 shrink-0 rounded-full bg-warn" />
+                      <span className="font-mono text-[11.5px] leading-relaxed text-ink-soft">
+                        {problem}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Notice>
           </div>
         )}

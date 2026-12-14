@@ -57,18 +57,91 @@ export class WebStorageError extends Error {
   }
 }
 
-export function readCredentials(): { values: WebStorageCredentials | null; missing: string[] } {
-  const apiKey = (process.env.ONDOTORI_API_KEY ?? '').trim();
-  const loginId = (process.env.ONDOTORI_LOGIN_ID ?? '').trim();
-  const loginPass = (process.env.ONDOTORI_LOGIN_PASS ?? '').trim();
+export type CredentialName = 'ONDOTORI_API_KEY' | 'ONDOTORI_LOGIN_ID' | 'ONDOTORI_LOGIN_PASS';
+
+export interface CredentialProblem {
+  name: CredentialName;
+  /** 値を含まない説明（形式・文字数のみ） */
+  reason: string;
+}
+
+interface CredentialSpec {
+  name: CredentialName;
+  format: string;
+  min: number;
+  max: number;
+}
+
+/**
+ * 公式仕様（/v1/devices/current 等のリクエストパラメータ表）より
+ *   api-key    : string(45文字)  必須
+ *   login-id   : string(8文字)   必須（利用者ID。参照専用IDでも可）
+ *   login-pass : string(4~16文字) 必須（上記利用者IDに対するパスワード）
+ * 3点すべてが必須で、APIキーだけでは認証できない。
+ */
+const CREDENTIAL_SPECS: CredentialSpec[] = [
+  { name: 'ONDOTORI_API_KEY', format: 'APIキー（45文字）', min: 45, max: 45 },
+  { name: 'ONDOTORI_LOGIN_ID', format: '利用者ID または 参照専用ID（8文字）', min: 8, max: 8 },
+  { name: 'ONDOTORI_LOGIN_PASS', format: '利用者IDに対するパスワード（4〜16文字）', min: 4, max: 16 },
+];
+
+export function readCredentials(): {
+  values: WebStorageCredentials | null;
+  /** 変数が「入っているか」だけの判定（形式の正否は問わない） */
+  present: { apiKey: boolean; loginId: boolean; loginPass: boolean };
+  missing: string[];
+  problems: CredentialProblem[];
+} {
+  const raw: Record<CredentialName, string> = {
+    ONDOTORI_API_KEY: (process.env.ONDOTORI_API_KEY ?? '').trim(),
+    ONDOTORI_LOGIN_ID: (process.env.ONDOTORI_LOGIN_ID ?? '').trim(),
+    ONDOTORI_LOGIN_PASS: (process.env.ONDOTORI_LOGIN_PASS ?? '').trim(),
+  };
 
   const missing: string[] = [];
-  if (!apiKey) missing.push('ONDOTORI_API_KEY');
-  if (!loginId) missing.push('ONDOTORI_LOGIN_ID');
-  if (!loginPass) missing.push('ONDOTORI_LOGIN_PASS');
+  const problems: CredentialProblem[] = [];
 
-  if (missing.length > 0) return { values: null, missing };
-  return { values: { apiKey, loginId, loginPass }, missing };
+  for (const spec of CREDENTIAL_SPECS) {
+    const value = raw[spec.name];
+    if (!value) {
+      missing.push(spec.name);
+      problems.push({ name: spec.name, reason: `未設定です（${spec.format}）。` });
+      continue;
+    }
+    // 値そのものは返さない。文字数のみを報告する。
+    if (/\s/.test(value)) {
+      problems.push({
+        name: spec.name,
+        reason: '値に空白・改行が含まれています（コピー時の混入を確認してください）。',
+      });
+      continue;
+    }
+    if (value.length < spec.min || value.length > spec.max) {
+      problems.push({
+        name: spec.name,
+        reason: `${spec.format}が必要です（現在${value.length}文字）。`,
+      });
+    }
+  }
+
+  const present = {
+    apiKey: Boolean(raw.ONDOTORI_API_KEY),
+    loginId: Boolean(raw.ONDOTORI_LOGIN_ID),
+    loginPass: Boolean(raw.ONDOTORI_LOGIN_PASS),
+  };
+
+  if (problems.length > 0) return { values: null, present, missing, problems };
+
+  return {
+    values: {
+      apiKey: raw.ONDOTORI_API_KEY,
+      loginId: raw.ONDOTORI_LOGIN_ID,
+      loginPass: raw.ONDOTORI_LOGIN_PASS,
+    },
+    present,
+    missing,
+    problems,
+  };
 }
 
 interface ErrorPayload {

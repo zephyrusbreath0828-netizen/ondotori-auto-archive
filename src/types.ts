@@ -10,6 +10,8 @@ export interface SessionInfo {
   authenticated: boolean;
   configured: boolean;
   env: EnvStatus;
+  /** 未設定・形式違いの説明（値は含まれない） */
+  envProblems?: string[];
 }
 
 export interface SessionResponse extends SessionInfo {

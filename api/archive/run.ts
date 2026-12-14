@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { allowMethods, fail, ok } from './../_lib/http.js';
 import { requireSession } from './../_lib/auth.js';
-import { createJob, getJobSummary, runJob } from './../_lib/archive.js';
+import { createJob, runJob } from './../_lib/archive.js';
 import { isSupabaseConfigured } from './../_lib/supabase.js';
 import { isValidYearMonth } from './../_lib/month.js';
 

@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { allowMethods, fail, ok } from './../_lib/http.js';
 import { chainSelf, cronAuthorized, cronSecretMissing } from './../_lib/cron.js';
-import { getJobSummary, runJob } from './../_lib/archive.js';
+import { runJob } from './../_lib/archive.js';
 import { isSupabaseConfigured, sbSelect } from './../_lib/supabase.js';
 
 /** 毎日 12:00 JST に走る保険。中断したジョブ（pending/running）を再開する。 */

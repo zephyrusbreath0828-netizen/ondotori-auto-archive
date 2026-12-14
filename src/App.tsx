@@ -95,7 +95,7 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 && setup?.supabase ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 && setup?.supabase ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.0.1</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.0.0</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -153,7 +153,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.0.1）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.0.0）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

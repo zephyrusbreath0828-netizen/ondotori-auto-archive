@@ -1,0 +1,171 @@
+# Ondotori Auto Archive v0.1
+
+T&D（ティアンドデイ）「おんどとり WebStorage」に保存された **TR-71wb** の観測データを、
+公式公開API経由で取得する **API接続テスト用** Webアプリです。
+
+- 画面: React + TypeScript + Vite + Tailwind CSS
+- サーバー: Vercel Serverless Functions（`/api`）
+- APIキーは **Vercelの環境変数のみ** に保存し、ブラウザへは一切送信しません
+- アプリ自体にもパスワード認証（HMAC署名付き HttpOnly Cookie）を実装
+
+> v0.1 の目的は「APIに繋がるか」「実データが取れるか」の検証です。
+> 定期取得・Supabase保存・グラフ・統計解析は実装していません（将来バージョン）。
+
+---
+
+## 1. 公式API仕様（実装の根拠）
+
+実装前に以下の公式ドキュメントを確認し、URL・メソッド・ヘッダー・パラメータ・レスポンスを
+推測せずに実装しています。
+
+| 項目 | 内容 |
+| --- | --- |
+| ドキュメント | https://ondotori.webstorage.jp/docs/api/ |
+| ベースURL | `https://api.webstorage.jp/v1` |
+| 認証 | リクエストボディの `api-key`（45文字）/ `login-id`（8文字）/ `login-pass`（4〜16文字） |
+| メソッド | `POST` + ヘッダー `X-HTTP-Method-Override: GET`、`Content-Type: application/json` |
+| 使用エンドポイント | `/v1/devices/current`（現在値）/ `/v1/devices/latest-data`（直近300件）/ `/v1/devices/data`（指定期間） |
+
+参照ページ:
+
+- はじめにお読みください — https://ondotori.webstorage.jp/docs/api/
+- 現在値の取得 — https://ondotori.webstorage.jp/docs/api/reference/devices_device.html
+- 直近データの取得（最新300件） — https://ondotori.webstorage.jp/docs/api/reference/devices_latest-data.html
+- 指定期間・件数によるデータの取得 — https://ondotori.webstorage.jp/docs/api/reference/devices_data.html
+- エラーコード一覧 — https://ondotori.webstorage.jp/docs/api/errorcodes.html
+- API KEYの取得 — https://ondotori.webstorage.jp/docs/api/authentication/auth_apikey.html
+
+### レートリミット（公式記載）
+
+| API | 制限 |
+| --- | --- |
+| `/devices/current` | 10回 / 120秒 |
+| `/devices/latest-data` | 60回 / 60秒 |
+| `/devices/data` | 20回 / 60秒、または 160,000件 / 3600秒 / 機器毎 |
+
+### レスポンスの扱い
+
+- `data[]` は **新しい順** で返るため、サーバー側で `unixtime` の昇順に並べ替えて返します。
+- `unixtime` はUTCのUNIX秒。表示は `time_diff`（機器の時差・分）と `dst_flg` を加算した
+  機器ローカル時刻で行います。
+- `ch1` / `ch2` は文字列。`E0`〜`E3` は測定エラー値であり、**数値として補完しません**。
+- チャンネル名・単位はレスポンスの `channel[]` を優先します。
+
+---
+
+## 2. ファイル構成
+
+```
+.
+├── api/                       # Vercel Serverless Functions（サーバー専用）
+│   ├── _lib/
+│   │   ├── auth.ts            # パスワード認証・セッションCookie・試行回数制限
+│   │   ├── http.ts            # 共通レスポンス（no-store / エラー形式）
+│   │   ├── validate.ts        # 入力値検証
+│   │   └── webstorage.ts      # T&D APIクライアント・エラー翻訳
+│   ├── login.ts               # POST /api/login
+│   ├── logout.ts              # POST /api/logout
+│   ├── session.ts             # GET  /api/session（設定済みかどうかだけ返す）
+│   ├── test-connection.ts     # POST /api/test-connection（4項目の接続テスト）
+│   └── observations.ts        # POST /api/observations（期間指定の観測データ）
+├── src/
+│   ├── components/            # 画面部品（Brand / LoginGate / DeviceForm ほか）
+│   ├── lib/                   # api クライアント / CSV生成 / 日時ユーティリティ
+│   ├── App.tsx
+│   ├── main.tsx
+│   ├── index.css
+│   └── types.ts
+├── index.html
+├── tailwind.config.js
+├── postcss.config.js
+├── vite.config.ts
+├── tsconfig.json
+├── tsconfig.api.json
+├── vercel.json
+├── .env.example
+└── .gitignore
+```
+
+---
+
+## 3. 環境変数
+
+Vercel の **Project Settings → Environment Variables** に登録します。
+`Vercel` の値はブラウザへ配信されません（`VITE_` 接頭辞を付けないでください）。
+
+| 変数名 | 必須 | 内容 |
+| --- | --- | --- |
+| `ONDOTORI_API_KEY` | 必須 | WebStorage の API KEY（45文字） |
+| `ONDOTORI_LOGIN_ID` | 必須 | WebStorage の利用者ID（8文字、参照専用IDも可） |
+| `ONDOTORI_LOGIN_PASS` | 必須 | 上記IDのパスワード |
+| `APP_LOGIN_PASSWORD` | 必須 | アプリのログインパスワード（社内共有） |
+| `SESSION_SECRET` | 必須 | セッションCookie署名鍵（32バイト以上のランダム文字列） |
+
+`SESSION_SECRET` の生成例:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+---
+
+## 4. ローカル開発
+
+```bash
+npm install
+cp .env.example .env      # 値を記入（.env は .gitignore 済み）
+npm run dev               # 画面のみ（http://localhost:5173）
+vercel dev                # 画面 + API を同時に起動（http://localhost:3000）
+```
+
+`npm run dev` 単体では `/api` が動作しません。API込みで確認する場合は `vercel dev` を使います。
+
+```bash
+npm run typecheck         # 画面・API両方の型チェック
+npm run build             # 型チェック + 本番ビルド（dist/）
+```
+
+---
+
+## 5. Vercel へのデプロイ
+
+1. GitHub にリポジトリを作成し、このフォルダの中身を push（`.env` は含めない）
+2. Vercel → **Add New… → Project** → 該当リポジトリを **Import**
+3. Framework Preset が **Vite** になっていることを確認（Build Command: `npm run build` / Output Directory: `dist`）
+4. **Environment Variables** に上記5つを登録（Production / Preview / Development すべてにチェック）
+5. **Deploy** を押す
+6. 発行された URL を開き、`APP_LOGIN_PASSWORD` でログイン
+
+---
+
+## 6. セキュリティ
+
+- APIキーはサーバー側の環境変数のみ。ブラウザ・localStorage・ログ・画面へ出しません。
+- すべてのデータAPIは `requireSession()` を通し、未認証は `401` を返します。
+- セッションは HMAC-SHA256 署名付き Cookie（`HttpOnly` / `SameSite=Strict` / 8時間）。
+- ログインは 8回 / 10分でレート制限（IP単位）。
+- POST は `Origin` と `Host` の一致を確認（CSRF対策）。
+- `api-key` 等を含むリクエストボディはエラーメッセージ・ログに出力しません。
+- `vercel.json` で `X-Frame-Options: DENY` などのヘッダーを付与。
+
+### 制約（無料枠で実装した場合の注意）
+
+- ログイン試行回数の制限は **サーバーレスインスタンスごとのメモリ保持** です。
+  分散環境では厳密ではないため、公開範囲を限定する場合は Vercel の
+  Deployment Protection（Proプラン）や、Vercel WAF / Upstash Redis による
+  レート制限の併用を推奨します。
+- パスワードは1つだけの共有方式です。利用者ごとの個別アカウント・監査ログは未実装です。
+
+---
+
+## 7. 未確認事項（実機接続テスト前）
+
+以下は公式ドキュメントに記載がない、または当環境では検証できていません。
+
+- 指定シリアル番号が存在しない場合の正確なエラーコード
+  （公式のエラー一覧に「機器未登録」専用コードはなく、`400` または `401` で返る可能性があります）
+- 「機器へのアクセス権限なし」専用のエラーコード（同上。`403` は公式には「HTTPS必須」の意味です）
+- TR-71wb の `time_diff` 既定値（通常 540 分 = JST を想定）
+- 実データの取得・CH1/CH2 の値・レート制限の実測
+
+実機での接続テスト結果は別途「接続テスト手順」に従って確認してください。

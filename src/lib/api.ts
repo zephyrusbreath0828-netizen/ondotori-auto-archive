@@ -92,7 +92,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  /* ===== v1.0.1 ===== */
+  /* ===== v1.0.0 ===== */
   devices: () => request<{ devices: DeviceView[] }>('/api/devices'),
   createDevice: (input: {
     serialNumber: string;

@@ -472,7 +472,7 @@ curl -H "Authorization: Bearer <CRON_SECRET>" "https://<あなたのドメイン
 
 ---
 
-## 付録D. Serverless Functions を12個以下に統合（v1.0.1）
+## 付録D. Serverless Functions を12個以下に統合（v1.0.0 / developブランチ）
 
 ### D-1. 発生していたエラー
 
@@ -481,7 +481,7 @@ Build Failed
 No more than 12 Serverless Functions can be added to a Deployment on the Hobby plan.
 ```
 
-Vercel は `api/` 配下の「`_` で始まらない .ts ファイル」を1つずつ関数として数えます。`_lib/` は共有コードなので数えられません。v1.0.0 は **13個**で上限を1つ超えていました。
+Vercel は `api/` 配下の「`_` で始まらない .ts ファイル」を1つずつ関数として数えます。`_lib/` は共有コードなので数えられません。v1.0.0 は **13個**で上限を1つ超えていました（この修正は develop ブランチにのみ適用し、main / backup-v1.0.0 は変更しません）。
 
 ### D-2. 統合前 → 統合後
 

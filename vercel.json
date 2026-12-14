@@ -5,8 +5,16 @@
   "outputDirectory": "dist",
   "functions": {
     "api/*.ts": {
-      "maxDuration": 30,
+      "maxDuration": 60,
       "memory": 512
+    },
+    "api/archive/*.ts": {
+      "maxDuration": 300,
+      "memory": 1024
+    },
+    "api/cron/*.ts": {
+      "maxDuration": 300,
+      "memory": 1024
     }
   },
   "rewrites": [
@@ -19,15 +27,42 @@
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "Referrer-Policy", "value": "no-referrer" },
-        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
       ]
     },
     {
       "source": "/api/(.*)",
-      "headers": [{ "key": "Cache-Control", "value": "no-store" }]
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/monthly",
+      "schedule": "0 0 1 * *"
+    },
+    {
+      "path": "/api/cron/resume",
+      "schedule": "0 3 * * *"
     }
   ]
 }

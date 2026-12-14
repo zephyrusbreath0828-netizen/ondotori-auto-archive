@@ -41,3 +41,22 @@ export function localInputToUnix(value: string): number | null {
 export function isErrorValue(value: string | undefined): boolean {
   return typeof value === 'string' && /^E\d$/.test(value);
 }
+
+/** ISO 文字列 → 「YYYY/MM/DD HH:mm」（日本時間） */
+export function formatIsoJst(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  return formatUnixtime(Math.floor(ms / 1000), 9 * 3600);
+}
+
+/** 監査用の秒付き表示（YYYY/MM/DD HH:mm:ss JST） */
+export function formatIsoJstSeconds(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  const date = new Date(ms + 9 * 3600 * 1000);
+  return `${date.getUTCFullYear()}/${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${pad(
+    date.getUTCHours(),
+  )}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}

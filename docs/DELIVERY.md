@@ -343,3 +343,129 @@ T&D おんどとり WebStorage 公開API は **APIキーだけでは認証でき
 
 空白・改行の混入（コピー時の事故）も検出します。形式が合わないまま送信すると API は `400` を返し、
 原因が分かりにくくなるため、送信前に弾いています。
+
+---
+
+# v1.0.0 — 月次観測データ自動取得・アーカイブ
+
+## 付録C: 初期設定（プログラミング初心者向け・画面名つき）
+
+> 既存の `APP_LOGIN_PASSWORD` / `SESSION_SECRET` / `ONDOTORI_API_KEY` / `ONDOTORI_LOGIN_ID` /
+> `ONDOTORI_LOGIN_PASS` は**そのまま使えます。再入力は不要**です。追加するのは下の3つだけです。
+
+### C-1. Supabase プロジェクトを作る
+1. https://supabase.com を開き、**Start your project**（または **Sign in**）でログイン
+2. **New project** を押す
+3. **Organization** を選び、**Project name** に `ondotori-archive` と入力
+4. **Database Password** を決めて入力（この値は後で使いませんが、必ず控えてください）
+5. **Region** で `Northeast Asia (Tokyo)` を選ぶ
+6. **Create new project** を押し、2〜3分待つ
+
+### C-2. テーブルを作る
+1. 左メニューの **SQL Editor** を開く
+2. **New query** を押す
+3. 納品した `supabase/schema.sql` の中身を**全部**貼り付ける
+4. 右下の **Run** を押す（`Success. No rows returned` が出ればOK）
+5. 左メニューの **Table Editor** で `devices` / `observations` / `archive_jobs` / `archive_job_devices` の4つを確認
+
+作成されるテーブル:
+
+| テーブル | 役割 |
+|---|---|
+| `devices` | 機器（名称・シリアル・設置場所・CH名称・有効/無効） |
+| `observations` | 観測データ。`(device_id, observed_at)` に一意制約 → 再取得しても重複しない |
+| `archive_jobs` | 取得処理の履歴（対象年月・状態・合計件数） |
+| `archive_job_devices` | 機器ごとの結果（取得/保存件数・エラー・再開位置） |
+
+`schema.sql` は RLS を有効にし、**ポリシーを1つも作らない**ため、ブラウザ（anonキー）からは
+一切読み書きできません。サーバー側の Service Role Key だけがアクセスします。
+
+### C-3. Supabase の2つの値を控える
+1. 左下の **Project Settings**（歯車）→ **API**
+2. **Project URL**（`https://xxxx.supabase.co`）→ これが `SUPABASE_URL`
+3. **Project API keys** の **service_role** の **Reveal** を押してコピー → これが `SUPABASE_SERVICE_ROLE_KEY`
+
+> `anon` / `public` キーは使いません。**service_role は絶対に公開しないでください。**
+
+### C-4. Vercel に環境変数を追加する
+1. Vercel のプロジェクト → **Settings** → **Environment Variables**
+2. 次の3つを **Add New**（Key / Value を入力し、Environment は **Production / Preview / Development** すべてにチェック）
+
+| Key | Value |
+|---|---|
+| `SUPABASE_URL` | C-3 の Project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | C-3 の service_role キー |
+| `CRON_SECRET` | 32文字以上のランダムな文字列（例: パスワード管理アプリで生成） |
+
+3. **Save** を押す
+4. **Deployments** タブ → 一番上の **⋯** → **Redeploy**（環境変数は再デプロイで反映されます）
+
+### C-5. Cron（自動実行）の設定
+`vercel.json` に設定済みなので、**C-4 の Redeploy だけで登録されます**。
+
+| パス | スケジュール（UTC） | 日本時間 | 役割 |
+|---|---|---|---|
+| `/api/cron/monthly` | `0 0 1 * *` | 毎月1日 09:00〜09:59 | 前月分を自動取得 |
+| `/api/cron/resume` | `0 3 * * *` | 毎日 12:00〜12:59 | 中断した処理の再開（保険） |
+
+- 登録確認: Vercel → プロジェクト → **Settings** → **Cron Jobs**
+- Hobby プランは「1日1回まで／実行時刻は±59分ずれる」制約があります。**遅れて実行されても、
+  実行時点の日本時間から前月を計算する**ため、対象月がずれることはありません。
+- **公開URLを開いただけでは実行されません。** `CRON_SECRET` の Bearer 認証が無いリクエストは 401 を返します。
+
+### C-6. GitHub への更新
+1. 修正版ZIPを展開し、変更ファイルをリポジトリへ上書き（`api/` `src/` `supabase/` `vercel.json` `package.json` `docs/`）
+2. コミットメッセージ例: `v1.0.0 monthly archive`
+3. **v0.1.2 に戻したい場合**は、GitHub の **Releases** で `v0.1.2` タグを付けておくか、
+   `git revert` でこのコミットを打ち消します。
+
+### C-7. 手動テスト（デプロイ後）
+1. 発行URLを開き、`APP_LOGIN_PASSWORD` でログイン
+2. **機器管理** → 「機器名称」「シリアル番号」を入れて **登録する**（2〜5台）
+   - 先に **接続テスト** で成功した機器は「この機器を登録する」でそのまま登録できます
+3. **月次データ取得** → 対象年・対象月（前月）→ **月次データ取得開始**
+4. 進行状況が「完了」になり、取得件数・保存件数が出ることを確認
+5. もう一度同じ月で実行 → **保存件数が増えない**（重複しない）ことを確認
+6. **月次アーカイブ** → 件数表示 → **CSVダウンロード**（Excelで文字化けしないこと）
+7. **取得履歴** に実行結果が残ることを確認
+
+### C-8. 自動実行のテスト
+ターミナル（Windows は PowerShell）で、`CRON_SECRET` を実際の値に置き換えて実行します。
+
+```
+curl -H "Authorization: Bearer <CRON_SECRET>" "https://<あなたのドメイン>/api/cron/monthly?dryRun=1"
+```
+
+`{"ok":true,"data":{"dryRun":true,"target":{"year":2026,"month":11,...}}}` のように
+**対象年月だけ**が返れば、認証とスケジュール設定は正常です（APIは呼びません）。
+
+実際に取得まで試す場合は `?dryRun=1` を外します。実行結果は Vercel の
+**Logs**（Functions）と、画面の **取得履歴** の両方で確認できます。
+
+> **注意**: 実際の定期実行（毎月1日の自動起動）は、この環境では確認できていません。
+> Cron の初回実行は翌月1日です。それまでは上記の手動実行で動作を確認してください。
+
+### C-9. つまずいたとき
+| 症状 | 確認すること |
+|---|---|
+| 画面に「Supabase の設定が完了していません」 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` を入れて **Redeploy** したか |
+| 「テーブルが存在しません」 | C-2 の SQL を実行したか（SQL Editor の Run） |
+| `permission denied` | `schema.sql` を再実行（RLS と権限を再設定） |
+| 自動取得が動かない | Settings → Cron Jobs に2件あるか / `CRON_SECRET` が Production にあるか |
+| 401（Cron） | `Authorization: Bearer` の値が `CRON_SECRET` と一致しているか |
+| データが0件 | 対象月に機器が送信していたか / シリアルが正しいか / `time_diff` の設定 |
+| 一部失敗 | 取得履歴 → **失敗N台を再実行**（失敗した機器だけ再実行します） |
+
+## v1.0.0 の実装範囲
+
+| 区分 | 内容 |
+|---|---|
+| 追加API | `/api/devices`（GET/POST/PATCH）、`/api/archive/summary` `/run` `/jobs` `/retry` `/rows`、`/api/cron/monthly` `/resume` |
+| 追加画面 | ホーム / 月次データ取得 / 月次アーカイブ / 機器管理 / 取得履歴（接続テストは既存UIを維持） |
+| 取得方式 | 7日単位ではなく**月全体を1リクエスト**（上限65,535件）。上限に達した場合のみ、返ってきた最古時刻を次の終端にして古い方向へ分割（取りこぼしなし） |
+| 境界対策 | 月初の1時間前〜月末の1時間後を重複取得し、保存時に対象月 [start, end) でフィルタ |
+| 重複防止 | `observations(device_id, observed_at)` の一意制約 + `on_conflict` UPSERT。再実行しても件数は増えない |
+| 二重起動防止 | 実行中（pending/running）の同一対象年月は DB の部分一意インデックスで拒否し、既存ジョブを返す |
+| 時間制限対策 | 1回の呼び出しに時間予算（既定50秒）を設け、超えたら `cursor_to` を保存して中断。画面はポーリングで継続、Cron は自己呼び出し＋毎日の再開Cronで継続 |
+| レート制限対策 | `/devices/data` 呼び出しの間隔を3.2秒以上空ける（20回/60秒）。429 は15秒待って1回再試行 |
+| タイムゾーン | すべて JST で月初を計算（`Date.UTC(y, m-1, 1) - 9h`）。保存は UTC、表示は JST |

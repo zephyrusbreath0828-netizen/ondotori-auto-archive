@@ -6,12 +6,19 @@ export interface EnvStatus {
   loginPass: boolean;
 }
 
+export interface SessionSetup {
+  supabase: boolean;
+  supabaseMissing: string[];
+  cron: boolean;
+}
+
 export interface SessionInfo {
   authenticated: boolean;
   configured: boolean;
   env: EnvStatus;
   /** 未設定・形式違いの説明（値は含まれない） */
   envProblems?: string[];
+  setup?: SessionSetup;
 }
 
 export interface SessionResponse extends SessionInfo {
@@ -123,3 +130,89 @@ export type AppStatus =
   | 'fetching'
   | 'fetch_success'
   | 'fetch_failed';
+
+/* ===== v1.0.0: 月次アーカイブ ===== */
+
+export interface DeviceView {
+  id: string;
+  serialNumber: string;
+  deviceName: string;
+  location: string;
+  ch1Name: string;
+  ch2Name: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DeviceJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+export type ArchiveJobStatus = 'pending' | 'running' | 'completed' | 'partial' | 'failed';
+
+export interface JobDeviceView {
+  serialNumber: string;
+  deviceName: string;
+  status: DeviceJobStatus;
+  fetchedCount: number;
+  savedCount: number;
+  errorMessage: string | null;
+}
+
+export interface JobView {
+  id: string;
+  year: number;
+  month: number;
+  trigger: string;
+  status: ArchiveJobStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  totalRecords: number;
+  savedRecords: number;
+  errorMessage: string | null;
+  devices: JobDeviceView[];
+}
+
+export interface JobSummary {
+  job: JobView;
+  hasPending: boolean;
+  reused?: boolean;
+}
+
+export interface MonthSummary {
+  year: number;
+  month: number;
+  deviceCount: number;
+  enabledCount: number;
+  totalRows: number;
+  perDevice: Array<{
+    deviceId: string;
+    serialNumber: string;
+    deviceName: string;
+    enabled: boolean;
+    count: number;
+  }>;
+}
+
+export interface DashboardSummary {
+  summary: MonthSummary;
+  lastJob: JobView | null;
+  nextRun: { iso: string; label: string };
+  months: Array<{ year: number; month: number }>;
+  cronConfigured: boolean;
+  timeBudgetMs: number;
+}
+
+export interface MonthRow {
+  observedAt: string;
+  serialNumber: string;
+  deviceName: string;
+  ch1: number | null;
+  ch2: number | null;
+}
+
+export interface RowsPage {
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  rows: MonthRow[];
+}

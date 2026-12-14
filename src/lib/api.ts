@@ -61,7 +61,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data;
 }
 
-import type { ObservationResult, SessionInfo, TestResult } from '../types';
+import type {
+  DashboardSummary,
+  DeviceView,
+  JobSummary,
+  MonthRow,
+  ObservationResult,
+  RowsPage,
+  SessionInfo,
+  TestResult,
+} from '../types';
 
 export const api = {
   session: () => request<SessionInfo>('/api/session'),
@@ -82,4 +91,42 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+
+  /* ===== v1.0.0 ===== */
+  devices: () => request<{ devices: DeviceView[] }>('/api/devices'),
+  createDevice: (input: {
+    serialNumber: string;
+    deviceName: string;
+    location: string;
+    ch1Name: string;
+    ch2Name: string;
+  }) => request<{ device: DeviceView }>('/api/devices', { method: 'POST', body: JSON.stringify(input) }),
+  updateDevice: (input: {
+    id: string;
+    deviceName?: string;
+    location?: string;
+    ch1Name?: string;
+    ch2Name?: string;
+    enabled?: boolean;
+    serialNumber?: string;
+  }) => request<{ device: DeviceView }>('/api/devices', { method: 'PATCH', body: JSON.stringify(input) }),
+
+  summary: (year: number, month: number) =>
+    request<DashboardSummary>(`/api/archive/summary?year=${year}&month=${month}`),
+  runArchive: (input: { year?: number; month?: number; deviceIds?: string[]; jobId?: string }) =>
+    request<JobSummary>('/api/archive/run', { method: 'POST', body: JSON.stringify(input) }),
+  retryArchive: (jobId: string) =>
+    request<JobSummary>('/api/archive/retry', { method: 'POST', body: JSON.stringify({ jobId }) }),
+  jobs: (limit = 20) =>
+    request<{ jobs: import('../types').JobView[]; lastFinished: import('../types').JobView | null }>(
+      `/api/archive/jobs?limit=${limit}`,
+    ),
+  rows: (input: { year: number; month: number; deviceId: string; offset?: number; limit?: number }) =>
+    request<RowsPage>(
+      `/api/archive/rows?year=${input.year}&month=${input.month}&deviceId=${encodeURIComponent(
+        input.deviceId,
+      )}&offset=${input.offset ?? 0}&limit=${input.limit ?? 2000}`,
+    ),
 };
+
+export type { MonthRow };

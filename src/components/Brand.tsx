@@ -10,7 +10,7 @@ export function Brand({ subtitle = true }: { subtitle?: boolean }) {
         </p>
         {subtitle && (
           <p className="truncate font-mono text-[9.5px] uppercase tracking-[0.2em] text-ink-mute">
-            T&amp;D WebStorage API Connection Test
+            T&amp;D WebStorage Monthly Archive
           </p>
         )}
       </div>

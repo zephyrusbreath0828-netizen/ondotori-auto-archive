@@ -261,3 +261,32 @@ APIの認証・エラー翻訳は `api/_lib/webstorage.ts` に集約している
 - レートリミット: current 10回/120秒、latest-data 60回/60秒、data 20回/60秒
 
 出典: https://ondotori.webstorage.jp/docs/api/ （各APIページ・エラーコード一覧）
+
+---
+
+## 付録A: Vercel で `/api/session` が HTTP 500（`Cannot find module '/var/task/api/...'`）になる場合
+
+### 原因（v0.1.1 で修正済み）
+`package.json` の `"type": "module"` により Vercel の Node.js ランタイムは API を **ESM** として実行します。
+ESM では相対 import に**ファイル拡張子が必須**です。v0.1.0 は `import ... from './_lib/auth'` のように拡張子なしで
+import していたため、Node は `/var/task/api/_lib/auth`（拡張子なし）を探しに行き、`ERR_MODULE_NOT_FOUND`
+（= ログの `Cannot find module '/var/task/a...`）で関数の読み込みに失敗し、500 を返していました。
+環境変数の未設定が原因ではありません（この段階ではコードが実行されていないため、環境変数は参照されません）。
+
+### 修正内容
+| ファイル | 修正 |
+|---|---|
+| `api/session.ts` / `api/login.ts` / `api/logout.ts` / `api/observations.ts` / `api/test-connection.ts` / `api/_lib/auth.ts` | 相対 import に `.js` 拡張子を付与（例: `'./_lib/auth.js'`） |
+| `tsconfig.api.json` | `module` / `moduleResolution` を `NodeNext` に変更（拡張子なし import を型チェックで検出） |
+| `vercel.json` | `functions` の対象を `api/*.ts`（直下のハンドラのみ）に限定。`api/_lib/*` を関数として誤登録しない |
+| `package.json` | `engines.node` を Vercel が解釈できる `22.x` に変更 |
+
+### 再発防止
+`npm run typecheck` が `NodeNext` で検査するため、今後 `./_lib/xxx` のように拡張子なしで import すると
+型チェックで失敗します。API を追加するときは必ず `.js` を付けてください。
+
+### 確認手順
+1. Vercel で **Redeploy**（環境変数は変更不要）
+2. 発行 URL を開く → ログイン画面が表示される（500 にならない）
+3. `APP_LOGIN_PASSWORD` の値でログイン → 「02 接続ステータス」まで進める
+4. 誤ったパスワードで 401（「パスワードが正しくありません。」）になることを確認

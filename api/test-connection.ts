@@ -1,8 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { allowMethods, fail, ok } from './_lib/http';
-import { requireSession } from './_lib/auth';
-import { normaliseSerial } from './_lib/validate';
-import { readCredentials, wsRequest, WebStorageError } from './_lib/webstorage';
+import { allowMethods, fail, ok } from './_lib/http.js';
+import { requireSession } from './_lib/auth.js';
+import { normaliseSerial } from './_lib/validate.js';
+import { readCredentials, wsRequest, WebStorageError } from './_lib/webstorage.js';
 
 interface ChannelPayload {
   num?: string;

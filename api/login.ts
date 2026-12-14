@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { allowMethods, fail, ok } from './_lib/http';
+import { allowMethods, fail, ok } from './_lib/http.js';
 import {
   checkLoginRate,
   clearLoginFailures,
@@ -8,7 +8,7 @@ import {
   issueSession,
   recordLoginFailure,
   verifyPassword,
-} from './_lib/auth';
+} from './_lib/auth.js';
 
 export default function handler(req: VercelRequest, res: VercelResponse): void {
   if (!allowMethods(res, req.method, ['POST'])) return;

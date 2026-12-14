@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { fail } from './http';
+import { fail } from './http.js';
 
 /**
  * アプリ自体のアクセス制御。

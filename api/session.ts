@@ -1,11 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { allowMethods, ok } from './_lib/http';
+import { allowMethods, ok } from './_lib/http.js';
 import {
   isAccessControlConfigured,
   isAuthenticated,
   sessionExpiry,
-} from './_lib/auth';
-import { readCredentials } from './_lib/webstorage';
+} from './_lib/auth.js';
+import { readCredentials } from './_lib/webstorage.js';
 
 /**
  * セッション状態と「環境変数が設定済みか」だけを返す。

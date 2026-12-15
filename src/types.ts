@@ -216,3 +216,64 @@ export interface RowsPage {
   hasMore: boolean;
   rows: MonthRow[];
 }
+
+/* ===== v1.1.0: 月次CSV出力（データベース不使用） ===== */
+
+export interface MonthlyDevice {
+  id: string;
+  serialNumber: string;
+  deviceName: string;
+  location: string;
+  ch1Name: string;
+  ch2Name: string;
+  /** 記録間隔（分）。1分・30日なら理論値 43,200 件 */
+  intervalMinutes: number;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface MonthlyPointDto {
+  /** UNIX秒 */
+  t: number;
+  ch1: string | null;
+  ch2: string | null;
+}
+
+export interface MonthlyChunkResponse {
+  serial: string;
+  from: number;
+  to: number;
+  rows: MonthlyPointDto[];
+  count: number;
+  /** サーバーが内部で何回APIを呼んだか */
+  pages: number;
+  /** false = API件数上限により取得が途中終了（欠測とは別物） */
+  complete: boolean;
+  firstAt: number | null;
+  lastAt: number | null;
+}
+
+export type MonthlyStatus = 'ok' | 'partial' | 'failed';
+
+export interface DeviceMonthResult {
+  deviceId: string;
+  serialNumber: string;
+  deviceName: string;
+  year: number;
+  month: number;
+  status: MonthlyStatus;
+  message: string;
+  chunks: number;
+  truncatedChunks: number;
+  records: number;
+  duplicates: number;
+  missing: number;
+  theoretical: number;
+  gapCount: number;
+  errorValues: number;
+  firstAt: number | null;
+  lastAt: number | null;
+  fileName: string;
+  /** 取得に失敗した場合は null（不完全なデータを完全版として扱わない） */
+  csv: string | null;
+}

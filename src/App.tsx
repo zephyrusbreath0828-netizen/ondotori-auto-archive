@@ -10,6 +10,7 @@ import { ConnectionTestView } from './views/ConnectionTestView';
 import { DevicesView } from './views/DevicesView';
 import { HistoryView } from './views/HistoryView';
 import { HomeView } from './views/HomeView';
+import { MonthlyCsvView } from './views/MonthlyCsvView';
 import { MonthlyView } from './views/MonthlyView';
 
 function toErrorPayload(error: unknown): ApiErrorPayload {
@@ -87,15 +88,15 @@ export default function App() {
           <div className="order-2 flex items-center gap-3 sm:order-3">
             <span
               className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] md:inline-flex ${
-                missingEnv.length === 0 && setup?.supabase
+                missingEnv.length === 0
                   ? 'border-ok/25 bg-ok/[0.06] text-ok'
                   : 'border-warn/30 bg-warn/[0.07] text-warn'
               }`}
             >
-              <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 && setup?.supabase ? 'bg-ok' : 'bg-warn'}`} />
-              {missingEnv.length === 0 && setup?.supabase ? 'Ready' : 'Setup'}
+              <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
+              {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.0.0</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.0</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -128,24 +129,16 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="warning" title="Supabase の設定が完了していません" meta={setup.supabaseMissing}>
-              Vercel の Environment Variables に <code className="font-mono">SUPABASE_URL</code> と{' '}
-              <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> を登録し、再デプロイしてください。
-              手順は納品書「付録C」にあります。
-            </Notice>
-          </div>
-        )}
-
-        {setup && setup.supabase && !setup.cron && (
-          <div className="mb-4">
-            <Notice tone="info" title="自動取得（Cron）は未設定です" meta={['CRON_SECRET']}>
-              手動取得・アーカイブ・機器管理は利用できます。毎月の自動取得を有効にするには、Vercel に{' '}
-              <code className="font-mono">CRON_SECRET</code> を追加して再デプロイしてください。
+            <Notice tone="info" title="Supabase 未設定（v1.1.0 では不要です）" meta={setup.supabaseMissing}>
+              「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と「月次アーカイブ」を使う場合のみ、
+              <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
+              を登録してください。v1.1.0 では本番用 Cron を無効にしています。
             </Notice>
           </div>
         )}
 
         {tab === 'home' && <HomeView onNavigate={setTab} />}
+        {tab === 'csv' && <MonthlyCsvView />}
         {tab === 'monthly' && <MonthlyView onNavigate={setTab} />}
         {tab === 'archive' && <ArchiveView />}
         {tab === 'devices' && <DevicesView />}
@@ -153,7 +146,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.0.0）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.0）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

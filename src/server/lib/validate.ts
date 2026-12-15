@@ -63,3 +63,43 @@ export function parseObservationInput(body: unknown): ValidationResult<Observati
 
   return { ok: true, value: { serial: serialResult.serial, from, to, limit } };
 }
+
+/** v1.1.0 月次取得の1区間（7日 + 前後1時間まで） */
+export const MAX_MONTHLY_CHUNK_SECONDS = 7 * 24 * 3600 + 2 * 3600;
+
+export interface MonthlyChunkInput {
+  serial: string;
+  from: number;
+  to: number;
+}
+
+export function parseMonthlyChunkInput(body: unknown): ValidationResult<MonthlyChunkInput> {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, message: 'リクエストの内容が不正です。' };
+  }
+  const raw = body as Record<string, unknown>;
+
+  const serialResult = normaliseSerial(raw.serial);
+  if (!serialResult.ok) return serialResult;
+
+  const from = Number(raw.from);
+  const to = Number(raw.to);
+
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from <= 0 || to <= 0) {
+    return { ok: false, message: '取得期間の日時が正しくありません。' };
+  }
+  if (from >= to) {
+    return { ok: false, message: '取得開始日時は取得終了日時より前に設定してください。' };
+  }
+  if (to - from > MAX_MONTHLY_CHUNK_SECONDS) {
+    return {
+      ok: false,
+      message: '1回の取得期間は7日以内（境界の重複を含めて7日2時間以内）にしてください。',
+    };
+  }
+  if (from < 946684800 || to > 4102444800) {
+    return { ok: false, message: '取得期間は2000年1月1日〜2100年1月1日の範囲で指定してください。' };
+  }
+
+  return { ok: true, value: { serial: serialResult.serial, from, to } };
+}

@@ -66,6 +66,7 @@ import type {
   DeviceView,
   JobSummary,
   MonthRow,
+  MonthlyChunkResponse,
   ObservationResult,
   RowsPage,
   SessionInfo,
@@ -121,6 +122,10 @@ export const api = {
     request<{ jobs: import('../types').JobView[]; lastFinished: import('../types').JobView | null }>(
       `/api/archive?action=jobs&limit=${limit}`,
     ),
+  /* ===== v1.1.0 ===== */
+  monthlyChunk: (input: { serial: string; from: number; to: number }) =>
+    request<MonthlyChunkResponse>('/api/monthly/chunk', { method: 'POST', body: JSON.stringify(input) }),
+
   rows: (input: { year: number; month: number; deviceId: string; offset?: number; limit?: number }) =>
     request<RowsPage>(
       `/api/archive?action=rows&year=${input.year}&month=${input.month}&deviceId=${encodeURIComponent(

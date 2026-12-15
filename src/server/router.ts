@@ -11,6 +11,7 @@ import {
   archiveSummary,
 } from './routes/archive.js';
 import { cronMonthly, cronResume } from './routes/cron.js';
+import { fetchMonthlyChunk } from './routes/monthly.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -85,6 +86,9 @@ const ROUTES: Record<string, Route> = {
 
   '/cron/monthly': { methods: ['GET'], run: cronMonthly },
   '/cron/resume': { methods: ['GET'], run: cronResume },
+
+  // v1.1.0: 月次CSV出力（7日以内の区間を1回で取得）
+  '/monthly/chunk': { methods: ['POST'], run: fetchMonthlyChunk },
 };
 
 function sessionRouter(req: VercelRequest, res: VercelResponse): Promise<void> | void {

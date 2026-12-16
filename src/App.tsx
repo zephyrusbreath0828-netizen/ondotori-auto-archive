@@ -24,6 +24,8 @@ export default function App() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('home');
+  /** ホーム画面から月次CSV出力へ引き継ぐシリアル番号 */
+  const [csvSerial, setCsvSerial] = useState<string | null>(null);
 
   const loadSession = useCallback(async () => {
     try {
@@ -51,6 +53,7 @@ export default function App() {
     } finally {
       setSession(null);
       setTab('home');
+      setCsvSerial(null);
     }
   };
 
@@ -96,7 +99,7 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.1</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.2</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -129,16 +132,28 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.1 では必須ではありません）" meta={setup.supabaseMissing}>
-              「月次CSV出力」と「機器管理」は Supabase なしで動作します。Vercel の Cron による自動取得と「月次アーカイブ」を使う場合のみ、
+            <Notice tone="info" title="Supabase 未設定（v1.1.2 では必須ではありません）" meta={setup.supabaseMissing}>
+              「ホーム（接続確認・観測データ）」「月次CSV出力」「機器管理」は Supabase なしで動作します。Vercel の Cron による
+              自動取得と「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
               を登録してください。本番用 Cron は無効にしています。
             </Notice>
           </div>
         )}
 
-        {tab === 'home' && <HomeView onNavigate={setTab} />}
-        {tab === 'csv' && <MonthlyCsvView />}
+        {tab === 'home' && (
+          <HomeView
+            onNavigate={setTab}
+            supabaseReady={Boolean(setup?.supabase)}
+            onOpenCsv={(serial) => {
+              setCsvSerial(serial);
+              setTab('csv');
+            }}
+          />
+        )}
+        {tab === 'csv' && (
+          <MonthlyCsvView initialSerial={csvSerial} onInitialConsumed={() => setCsvSerial(null)} />
+        )}
         {tab === 'monthly' && <MonthlyView onNavigate={setTab} />}
         {tab === 'archive' && <ArchiveView />}
         {tab === 'devices' && <DevicesView supabaseReady={Boolean(setup?.supabase)} />}
@@ -146,7 +161,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.1）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.2）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

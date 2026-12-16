@@ -9,6 +9,7 @@ import { ObservationTable } from '../components/ObservationTable';
 import { StatusPanel } from '../components/StatusPanel';
 import type { TabKey } from '../components/Tabs';
 import { deviceOptionLabel, loadDevices } from '../lib/deviceStore';
+import { groupDevicesBySeries } from '../lib/seriesResolve';
 
 const SERIAL_PATTERN = /^[0-9A-Z]{8}$/;
 
@@ -190,10 +191,14 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
           <option value="">
             {deviceOptions.length === 0 ? '登録機器がありません（下の欄に直接入力）' : '選択するとシリアル番号が入ります'}
           </option>
-          {deviceOptions.map((device) => (
-            <option key={device.id} value={device.id}>
-              {deviceOptionLabel(device)}
-            </option>
+          {groupDevicesBySeries(deviceOptions).map((group) => (
+            <optgroup key={group.id} label={`${group.label}（${group.devices.length}台）`}>
+              {group.devices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {deviceOptionLabel(device)}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
         <p className="mt-1 text-[10.5px] text-ink-mute">

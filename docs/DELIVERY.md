@@ -1029,3 +1029,69 @@ UTF-8 BOM・CRLF・JST `YYYY/MM/DD HH:mm`。ファイル名 `ondotori_<シリア
   編集時のCH追従・複数親機の統合・名称非上書き・旧JSON移行・CSV列/単位・1ch機種・欠測/E値・状態5分類）
 - 未検証: 実T&D API（`/devices/current` の全件応答、`/devices/data` の実データ）、
   実機20台の状態表示、Vercel Preview デプロイ、Excel での表示、ブラウザ実機の localStorage。
+
+---
+
+## 付録J. v1.1.2 ホーム画面の接続確認・観測データ表示
+
+### J-1. 変更の目的
+
+「接続テスト」タブでシリアル番号を指定しないと観測データを見られなかったため、
+ホーム画面で「シリーズ選択 → デバイス選択 → 接続確認・データ表示」まで完結できるようにした。
+ホームの表示順は ①シリーズ ②デバイス ③接続確認 ④接続状態 ⑤最新値 ⑥グラフ ⑦一覧。
+
+### J-2. API（新規エンドポイントは追加していない）
+
+| 用途 | 使用API | サーバー側の処理 |
+|---|---|---|
+| 接続確認・機器情報・現在値 | `POST /api/monthly/status` | `/devices/current`（認証）＋対象機種のみ `/devices/latest-data` |
+| グラフ・一覧・CSV用データ | `POST /api/monthly/chunk` | `/devices/data` を7日以下の区間で取得 |
+
+接続テストと同じ `readCredentials()` / `wsRequest()` を通るため、認証情報の扱いは共通。
+Serverless Function は `api/index.ts` の1個のまま（統合ルーター再利用）。
+
+### J-3. シリーズ所属の判定（RTR）
+
+RTR502B / RTR503B / RTR-576 / RTR-574 は RTR500B と RTR-500 の両一覧に登場するため、
+子機の型番では所属を決めない。`src/lib/seriesResolve.ts` が
+
+1. `parents[]` の親機型番（RTR500BM / RTR500BW → RTR500B、RTR-500系 → RTR-500）
+2. 親機が未設定なら、同じシリアルの登録機器の型番
+3. どちらも不明なら機種カタログの分類（画面に「親機未設定」を表示）
+
+の順で判定する。同じ子機が複数親機に現れてもシリアルで1台に統合し、関連付けは保持する。
+
+### J-4. 新規・変更ファイル
+
+| 種別 | パス | 理由 |
+|---|---|---|
+| 追加 | `src/lib/seriesResolve.ts` | 親機型番ベースのシリーズ判定・グループ化 |
+| 追加 | `src/lib/homeStore.ts` | 前回選択の保存・復元（削除/無効は解除）・期間プリセット |
+| 追加 | `src/lib/periodFetch.ts` | 任意期間を7日分割で取得（planChunks/mergeMonthlyPoints 再利用） |
+| 追加 | `src/components/TimeSeriesChart.tsx` | SVG時系列グラフ（多ch・間引き・ホバー） |
+| 追加 | `src/components/DevicePicker.tsx` | シリーズ選択・検索・状態/最終更新つき機器一覧 |
+| 追加 | `src/components/LatestValues.tsx` | 最新観測値カード |
+| 追加 | `src/components/ObservationDataTable.tsx` | 観測データ一覧（新しい順・上限付き） |
+| 変更 | `src/views/HomeView.tsx` | 上記①〜⑦の構成へ全面更新（既存アーカイブ状況は折りたたみで維持） |
+| 変更 | `src/views/MonthlyCsvView.tsx` | `initialSerial` を受け取り機器を引き継ぐ |
+| 変更 | `src/views/ConnectionTestView.tsx` | 機器選択をシリーズ別 optgroup 化（診断機能は維持） |
+| 変更 | `src/App.tsx` | v1.1.2 表記・ホーム→月次CSVのシリアル引き継ぎ |
+| 変更 | `package.json` | version 1.1.2 |
+| 追加 | `scripts/apply-develop-v1.1.2.sh` | develop限定の適用（main/backup保護・関数数・型/ビルド検証） |
+
+### J-5. 接続状態の表示区分
+
+| 状態 | 画面表示 |
+|---|---|
+| API接続成功 | 「API接続成功」＋最新値・グラフ・一覧 |
+| 成功・データなし | 「APIには接続できましたが、指定期間の観測データがありません。」＋期間変更の案内 |
+| 接続失敗 | 「API接続に失敗しました。」＋エラー種別/HTTP/APIコード＋再試行 |
+| 通信停止疑い | 「機器のデータ更新が停止している可能性があります。」＋最終更新日時 |
+| 未対応機種 | 「この機種の観測データ取得機能は現在未対応です。」＋機器情報（現在値・最終更新） |
+
+失敗時も機器名称・シリアル・型番・接続状態を表示し、過去の取得値は表示しない（混同防止）。
+
+### J-6. 検証（サンドボックス）
+
+`npm run typecheck` 0エラー、`npm run build` 成功。ロジック検証は Node で実施（シリーズ判定・
+選択復元・分割取得・CSV列）。実T&D API、実機、Vercel Preview、Excel、ブラウザ実機は未検証。

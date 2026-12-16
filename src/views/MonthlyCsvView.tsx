@@ -58,7 +58,14 @@ function unselectableReason(device: MonthlyDevice): string {
   return '';
 }
 
-export function MonthlyCsvView() {
+export interface MonthlyCsvViewProps {
+  /** ホーム画面から引き継いだシリアル番号（指定があればその機器だけを選択） */
+  initialSerial?: string | null;
+  /** 引き継ぎを使い終えたことを親へ通知する */
+  onInitialConsumed?: () => void;
+}
+
+export function MonthlyCsvView({ initialSerial = null, onInitialConsumed }: MonthlyCsvViewProps = {}) {
   const now = new Date();
   const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
@@ -87,6 +94,23 @@ export function MonthlyCsvView() {
     setStatusMap(cache.items);
     setCheckedAt(cache.checkedAt);
   }, []);
+
+  /* v1.1.2: ホーム画面で選んだ機器を引き継ぐ（対象外の場合は理由を表示） */
+  useEffect(() => {
+    if (!initialSerial) return;
+    if (devices.length === 0) return;
+    const serial = initialSerial.trim().toUpperCase();
+    const target = devices.find((device) => device.serialNumber === serial);
+    if (target && selectable(target)) {
+      setSelected([target.id]);
+      setInfo(`ホーム画面で選択した「${target.deviceName}」を選択しました。年月を確認して「取得を実行」してください。`);
+    } else if (target) {
+      setInfo(`「${target.deviceName}」は月次CSVの対象外です。${unselectableReason(target)}`);
+    } else {
+      setInfo(`ホーム画面の機器（${serial}）は機器一覧に見つかりませんでした。「機器管理」で確認してください。`);
+    }
+    onInitialConsumed?.();
+  }, [initialSerial, devices, onInitialConsumed]);
 
   const { start, end } = monthRangeJst(year, month);
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiClientError } from './lib/api';
 import type { ApiErrorPayload, SessionInfo } from './types';
 import { Brand } from './components/Brand';
+import { APP_VERSION, MobileHeader } from './components/mobile/MobileHeader';
 import { LoginGate } from './components/LoginGate';
 import { Notice } from './components/Notice';
 import { TAB_LABEL, Tabs, type TabKey } from './components/Tabs';
@@ -95,7 +96,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen pb-14">
-      <header className="sticky top-0 z-20 border-b border-line bg-paper/90 backdrop-blur">
+      <MobileHeader
+        tab={tab}
+        onNavigate={setTab}
+        onLogout={() => {
+          void handleLogout();
+        }}
+      />
+      <header className="sticky top-0 z-20 hidden border-b border-line bg-paper/90 backdrop-blur md:block">
         <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3">
           <Brand />
           <div className="order-3 w-full sm:order-2 sm:w-auto">
@@ -112,7 +120,9 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.4</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">
+              {APP_VERSION}
+            </span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -120,7 +130,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1200px] px-5 pt-6">
+      <main className="mx-auto w-full max-w-[1200px] px-4 pt-4 sm:px-5 md:pt-6">
         {onHomeChild && (
           <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-line pb-2.5">
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={() => setTab('home')}>
@@ -154,7 +164,7 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.4 では必須ではありません）" meta={setup.supabaseMissing}>
+            <Notice tone="info" title="Supabase 未設定（v1.1.5 では必須ではありません）" meta={setup.supabaseMissing}>
               「ホーム」「機器管理」「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と
               「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
@@ -195,7 +205,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.4）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.5）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

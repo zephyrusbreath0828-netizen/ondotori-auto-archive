@@ -17,6 +17,7 @@ export default {
           dark: '#963717',
           soft: '#f8ece6',
         },
+        info: '#1f5f9e',
         ok: '#1f7a4d',
         warn: '#9a6700',
         err: '#b3261e',

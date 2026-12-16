@@ -17,6 +17,7 @@ import {
   validateDevice,
 } from '../lib/deviceStore';
 import { isDefaultVisible } from '../lib/deviceFilter';
+import { seriesOfDevice } from '../lib/diagnosis';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
 import {
   DEFAULT_MODEL,
@@ -78,6 +79,8 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const lastRefreshRef = useRef(0);
+  /** モバイル版: 編集フォームをモーダル（画面下部）で開いているか */
+  const [mobileFormOpen, setMobileFormOpen] = useState(false);
 
   useEffect(() => {
     setDevices(loadDevices());
@@ -94,6 +97,16 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   const persist = (next: MonthlyDevice[]) => {
     setDevices(next);
     saveDevices(next);
+  };
+
+  /** 1023px以下はモバイル扱い（編集はモーダルで開く） */
+  const isNarrowLayout = () =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches;
+
+  const closeMobileForm = () => {
+    setMobileFormOpen(false);
+    setForm(EMPTY_FORM);
+    setFormError(null);
   };
 
   const beginEdit = (device: MonthlyDevice) => {
@@ -115,6 +128,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     });
     setParentPick('');
     setFormError(null);
+    if (isNarrowLayout()) setMobileFormOpen(true);
   };
 
   const changeModel = (model: string) => {
@@ -176,6 +190,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     setDevices(result.devices);
     setForm(EMPTY_FORM);
     setFormError(null);
+    setMobileFormOpen(false);
     setInfo(editing ? '機器情報を更新しました。' : '機器を追加しました。');
   };
 
@@ -328,12 +343,42 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       </div>
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,400px)_1fr]">
-        <section className="card">
-          <header className="border-b border-line px-5 py-3.5">
+        {mobileFormOpen && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="編集画面を閉じる"
+            className="fixed inset-0 z-40 cursor-default bg-ink/45 lg:hidden"
+            onClick={closeMobileForm}
+          />
+        )}
+        <section
+          className={`card ${
+            mobileFormOpen
+              ? 'fixed inset-x-0 bottom-0 z-50 max-h-[92vh] overflow-y-auto rounded-t-2xl shadow-2xl'
+              : 'hidden'
+          } lg:relative lg:inset-auto lg:bottom-auto lg:z-auto lg:block lg:max-h-none lg:overflow-visible lg:rounded-md lg:shadow-card`}
+          style={mobileFormOpen ? { paddingBottom: 'env(safe-area-inset-bottom)' } : undefined}
+          aria-label={editing ? '機器を編集' : '機器を追加'}
+        >
+          <header className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-baseline gap-2">
               <span className="font-mono text-[10px] font-bold text-accent">01</span>
               <h2 className="text-[13px] font-bold tracking-tight text-ink">{editing ? '機器を編集' : '機器を追加'}</h2>
             </div>
+            {mobileFormOpen && (
+              <button
+                type="button"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-soft lg:hidden"
+                aria-label="編集画面を閉じる"
+                onClick={closeMobileForm}
+              >
+                <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                  <path d="M5 5l10 10" />
+                  <path d="M15 5L5 15" />
+                </svg>
+              </button>
+            )}
           </header>
           <form
             className="space-y-3.5 px-5 py-4"
@@ -546,6 +591,131 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
         </section>
 
         <div className="space-y-4">
+          {/* ===== モバイル版: カード形式（1023px以下） ===== */}
+          <div className="space-y-2.5 lg:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[13px] font-bold tracking-tight text-ink">
+                登録機器 <span className="num text-[12px] text-ink-mute">{devices.length}台</span>
+              </h2>
+              <button
+                type="button"
+                className="btn-primary h-11 px-3 text-[13px]"
+                onClick={() => {
+                  setForm(EMPTY_FORM);
+                  setFormError(null);
+                  setMobileFormOpen(true);
+                }}
+              >
+                ＋ 機器を追加
+              </button>
+            </div>
+
+            {devices.map((device) => {
+              const status = statusMap[device.serialNumber];
+              const verdict = judgeHealth(device, status, nowSeconds);
+              return (
+                <article key={device.id} className="rounded-xl border border-line bg-white p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="break-words text-[15px] font-bold leading-snug text-ink">{device.deviceName}</p>
+                      <p className="mt-0.5 break-all font-mono text-[11.5px] text-ink-mute">
+                        {device.model}／{device.serialNumber}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="flex h-11 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-line bg-white px-3 text-[13px] font-semibold text-ink"
+                      onClick={() => beginEdit(device)}
+                      disabled={busy}
+                    >
+                      編集
+                    </button>
+                  </div>
+
+                  <dl className="mt-2 space-y-1 border-t border-line/70 pt-2 text-[12px]">
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <dt className="shrink-0 text-ink-mute">シリーズ</dt>
+                      <dd className="min-w-0 break-words text-ink-soft">{seriesOfDevice(device, devices)}</dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <dt className="shrink-0 text-ink-mute">グループ</dt>
+                      <dd className="min-w-0 break-words text-ink-soft">{device.location || '—'}</dd>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <dt className="shrink-0 text-ink-mute">通常表示</dt>
+                      <dd>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                            isDefaultVisible(device)
+                              ? 'border-line bg-white text-ink-soft'
+                              : 'border-warn/30 bg-warn/[0.06] text-warn'
+                          }`}
+                        >
+                          {isDefaultVisible(device) ? '通常表示' : '通常非表示'}
+                        </span>
+                      </dd>
+                      <dt className="ml-1 shrink-0 text-ink-mute">有効</dt>
+                      <dd>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                            device.enabled
+                              ? 'border-ok/30 bg-ok/[0.07] text-ok'
+                              : 'border-line bg-paper text-ink-mute'
+                          }`}
+                        >
+                          {device.enabled ? '有効' : '無効'}
+                        </span>
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <dt className="shrink-0 text-ink-mute">通信状態</dt>
+                      <dd className="min-w-0">
+                        <span title={verdict.reason} className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}>
+                          {HEALTH_LABEL[verdict.health]}
+                        </span>
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="mt-2 flex flex-wrap gap-1.5 border-t border-line/70 pt-2">
+                    <button
+                      type="button"
+                      className="h-11 rounded-lg border border-line px-3 text-[12.5px] font-semibold text-ink"
+                      onClick={() => persist(setVisibleByDefault(devices, device.id, !isDefaultVisible(device)))}
+                      disabled={busy}
+                    >
+                      {isDefaultVisible(device) ? '通常非表示に' : '通常表示に'}
+                    </button>
+                    <button
+                      type="button"
+                      className="h-11 rounded-lg border border-line px-3 text-[12.5px] font-semibold text-ink-soft"
+                      onClick={() => toggle(device)}
+                      disabled={busy}
+                    >
+                      {device.enabled ? '無効化' : '有効化'}
+                    </button>
+                    <button
+                      type="button"
+                      className="h-11 rounded-lg px-3 text-[12.5px] font-semibold text-err"
+                      onClick={() => remove(device)}
+                      disabled={busy}
+                    >
+                      削除
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+
+            {devices.length === 0 && (
+              <p className="rounded-xl border border-dashed border-line bg-white px-4 py-8 text-center text-[12.5px] text-ink-mute">
+                まだ機器がありません。「機器を追加」または「登録機器一覧を更新」から登録してください。
+              </p>
+            )}
+          </div>
+
+          {/* ===== PC・タブレット版: 一覧表（既存） ===== */}
+          <div className="hidden space-y-4 lg:block">
           {SERIES.map((series) => {
             const rows = devices.filter((device) => device.series === series.id);
             if (rows.length === 0) return null;
@@ -663,9 +833,10 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
 
           {devices.length === 0 && (
             <section className="card px-5 py-10 text-center text-[12.5px] text-ink-mute">
-              まだ機器がありません。左のフォームから追加するか、「登録機器一覧を更新」で WebStorage から取得してください。
+              まだ機器がありません。「機器を追加」から追加するか、「登録機器一覧を更新」で WebStorage から取得してください。
             </section>
           )}
+          </div>
         </div>
       </div>
 

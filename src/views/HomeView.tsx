@@ -40,13 +40,16 @@ import { SERIES } from '../lib/models';
 import { effectiveSeries } from '../lib/seriesResolve';
 import type { TabKey } from '../components/Tabs';
 import { HomeDeviceTable } from '../components/HomeDeviceTable';
+import { MobileDeviceCard } from '../components/mobile/MobileDeviceCard';
+import { MobileFilterSheet } from '../components/mobile/MobileFilterSheet';
+import { MobileSelectionBar } from '../components/mobile/MobileSelectionBar';
 import { LatestValues } from '../components/LatestValues';
 import { ObservationDataTable } from '../components/ObservationDataTable';
 import { TimeSeriesChart } from '../components/TimeSeriesChart';
 import { Notice } from '../components/Notice';
 
 /**
- * v1.1.4 ホーム画面（操作の中心）
+ * v1.1.5 ホーム画面（操作の中心）
  *
  * ① デバイス検索・フィルター（シリーズ／データ取得可否／通信状態／検索。APIは呼ばない）
  * ② デバイス一覧（選択・通信状態・取得可否・最終診断日時・個別診断）
@@ -141,6 +144,8 @@ export function HomeView({
   const [loaded, setLoaded] = useState(false);
   const [filters, setFilters] = useState<HomeFilterState>(DEFAULT_FILTERS);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
+  /** モバイル版のフィルターパネル（Bottom Sheet）の開閉 */
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const [periodKey, setPeriodKey] = useState<HomePeriodKey>('24h');
   const [customFrom, setCustomFrom] = useState(() => toLocalInputValue(new Date(Date.now() - 24 * 3600 * 1000)));
@@ -240,6 +245,11 @@ export function HomeView({
   const diagnosedCount = useMemo(
     () => devices.filter((device) => Boolean(records[device.serialNumber])).length,
     [devices, records],
+  );
+  /* 一斉診断の完了表示用（履歴データ取得の対象外だった機器） */
+  const unsupportedCount = useMemo(
+    () => targetsAll.filter((device) => records[device.serialNumber]?.data === 'unsupported').length,
+    [targetsAll, records],
   );
 
   const percent = run.total > 0 ? Math.round((run.done / run.total) * 100) : 0;
@@ -491,7 +501,212 @@ export function HomeView({
   };
 
   return (
-    <div className="space-y-5">
+    <div>
+      {/* ===== モバイル版ホーム（767px以下）: カード型UI ===== */}
+      <div className="space-y-3.5 pb-40 md:hidden">
+        <div className="flex items-end justify-between gap-2 pt-0.5">
+          <div className="min-w-0">
+            <h1 className="text-[19px] font-bold leading-tight tracking-tightest text-ink">デバイス一覧</h1>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-ink-mute">
+              登録 {devices.length}台・通常非表示 {hidden.length}台・診断済み {diagnosedCount}台
+            </p>
+          </div>
+          <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.5</span>
+        </div>
+
+        {notice && <Notice tone="info" title={notice} />}
+
+        {/* 検索（ブラウザ内で絞り込む。入力のたびにAPIは呼ばない） */}
+        <div>
+          <label htmlFor="m-home-search" className="sr-only">
+            機器名・型番・シリアル番号・グループ名で検索
+          </label>
+          <div className="relative">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-mute"
+            >
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                <circle cx="8.5" cy="8.5" r="5.5" />
+                <path d="M13 13l3.5 3.5" />
+              </svg>
+            </span>
+            <input
+              id="m-home-search"
+              type="search"
+              inputMode="search"
+              className="h-11 w-full rounded-lg border border-line bg-white pl-9 pr-3 text-[14px] text-ink placeholder:text-ink-mute/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15"
+              placeholder="機器名・型番・シリアル番号"
+              value={filters.search}
+              onChange={(event) => patchFilters({ search: event.target.value })}
+            />
+          </div>
+        </div>
+
+        {/* 絞り込み（Bottom Sheet）・一斉診断 */}
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="relative inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-line bg-white text-[14px] font-semibold text-ink"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={() => setSheetOpen(true)}
+          >
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+              <path d="M2.5 5h15" />
+              <path d="M5 10h10" />
+              <path d="M7.5 15h5" />
+            </svg>
+            絞り込み
+            {applied.length > 0 && (
+              <span className="absolute right-2 top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white">
+                {applied.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="btn-primary h-11 flex-1 text-[14px]"
+            disabled={run.running || targetsAll.length === 0}
+            onClick={() => beginDiagnosis(targetsAll, 'all', '全機器')}
+          >
+            {run.running ? '診断中…' : '一斉診断'}
+          </button>
+        </div>
+
+        {/* 診断の進捗（起動時には実行しない。押したときだけ） */}
+        {(run.running || run.finishedAt !== null) && (
+          <div className="rounded-lg border border-line bg-white px-3 py-2.5" aria-live="polite">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[13px] font-bold text-ink">
+                {run.running ? '診断中' : run.canceled ? '診断を中止しました' : '診断完了'}
+                <span className="num ml-1.5 text-[14px] text-accent">
+                  {run.done}／{run.total}台
+                </span>
+              </p>
+              {run.running && (
+                <button
+                  type="button"
+                  className="h-9 shrink-0 rounded-lg border border-line px-3 text-[12px] font-semibold text-ink-soft"
+                  onClick={() => cancelDiagnosis()}
+                >
+                  中止
+                </button>
+              )}
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-line">
+              <div className="h-full bg-accent transition-all" style={{ width: `${percent}%` }} />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <Chip label="成功" value={`${run.ok}台`} tone="ok" />
+              <Chip label="失敗" value={`${run.fail}台`} tone="err" />
+              <Chip label="未対応" value={`${unsupportedCount}台`} tone="mute" />
+            </div>
+            {run.waitingUntil !== null && (
+              <p className="mt-1 text-[11px] text-warn">API利用制限に合わせて待機中… 残り約 {remaining} 秒</p>
+            )}
+          </div>
+        )}
+
+        {diagNotice && <Notice tone="info" title={diagNotice} />}
+
+        {/* 表示・選択の状態 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-white px-3 py-2">
+          <p className="text-[12.5px] text-ink-soft">
+            表示 <span className="num font-bold text-ink">{visible.length}</span>台／選択{' '}
+            <span className="num font-bold text-ink">{selectedDevices.length}</span>台
+          </p>
+          <button
+            type="button"
+            className={`min-h-[36px] rounded-full border px-3 text-[12px] font-semibold ${
+              filters.selection === 'selected'
+                ? 'border-accent/40 bg-accent-soft text-accent-dark'
+                : 'border-line bg-white text-ink-soft'
+            }`}
+            aria-pressed={filters.selection === 'selected'}
+            onClick={() => patchFilters({ selection: filters.selection === 'selected' ? 'all' : 'selected' })}
+          >
+            選択済みのみ
+          </button>
+        </div>
+
+        {applied.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-mute">適用中 {applied.length}件</span>
+            {applied.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                className="inline-flex min-h-[30px] items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 text-[11px] font-semibold text-accent-dark"
+                title="この条件だけを解除"
+                onClick={() => clearFilterKey(chip.key)}
+              >
+                {chip.label}
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* デバイスカード一覧 */}
+        {visible.length === 0 ? (
+          <div className="rounded-xl border border-line bg-white px-4 py-8 text-center">
+            <p className="text-[13.5px] font-semibold text-ink">条件に一致するデバイスがありません。</p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-ink-mute">
+              条件を緩めるか、フィルターをリセットしてください（登録情報は削除していません）。
+            </p>
+            <button type="button" className="btn-secondary mt-3 h-11 px-4 text-[13.5px]" onClick={resetFilters}>
+              フィルターをリセット
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {visible.map((device) => (
+              <MobileDeviceCard
+                key={device.id}
+                device={device}
+                all={devices}
+                record={records[device.serialNumber] ?? null}
+                selected={selectedIds.includes(device.id)}
+                running={run.running}
+                active={run.activeSerials.includes(device.serialNumber)}
+                now={Math.floor(now / 1000)}
+                onToggle={toggleDevice}
+                onDiagnose={handleDiagnoseOne}
+              />
+            ))}
+            <p className="px-1 text-[10.5px] leading-relaxed text-ink-mute">
+              表示している状態は、このブラウザに保存された前回の診断結果です（現在の通信状態ではありません）。
+              診断は「一斉診断」または各カードの「診断」を押したときだけ実行します。
+            </p>
+          </div>
+        )}
+
+        <MobileSelectionBar
+          selectedCount={selectedDevices.length}
+          workCount={csvSerials.length}
+          onOpenCsv={() => onOpenCsv(csvSerials)}
+          onClear={() => onSelectionChange([])}
+        />
+      </div>
+
+      <MobileFilterSheet
+        open={sheetOpen}
+        filters={filters}
+        seriesCounts={seriesCounts}
+        dataCounts={dataCounts}
+        healthCounts={healthCounts}
+        selectionCounts={{ all: scope.length, selected: selectedInScope, unselected: scope.length - selectedInScope }}
+        hiddenCount={hidden.length}
+        onApply={(next) => {
+          setFilters(next);
+          setSheetOpen(false);
+        }}
+        onClose={() => setSheetOpen(false)}
+      />
+
+      {/* ===== PC・タブレット版ホーム（768px以上・既存のレイアウトを維持） ===== */}
+      <div className="hidden space-y-5 md:block">
       <section>
         <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -501,7 +716,7 @@ export function HomeView({
               起動時の自動診断は行いません。絞り込みは保存済みの結果だけを使い、APIは呼びません。
             </p>
           </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.4</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.5</span>
         </div>
       </section>
 
@@ -770,6 +985,7 @@ export function HomeView({
                 <Chip label="成功" value={`${run.ok}台`} tone="ok" />
                 <Chip label="失敗" value={`${run.fail}台`} tone="err" />
                 <Chip label="未診断" value={`${Math.max(0, run.total - run.done)}台`} tone="mute" />
+                <Chip label="未対応" value={`${unsupportedCount}台`} tone="mute" />
               </div>
               {run.activeSerials.length > 0 && (
                 <p className="mt-2 text-[11px] text-ink-soft">送信中: {run.activeSerials.join(' / ')}</p>
@@ -912,8 +1128,11 @@ export function HomeView({
           )}
         </div>
       </section>
+      </div>
 
-      {/* 04 観測データ表示 */}
+      {/* 04〜08 観測データ表示（PC・モバイル共通） */}
+      <div className="mt-5 space-y-5">
+      {/* 04 観測データ表示（PC・モバイル共通） */}
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex items-baseline gap-2">
@@ -1243,6 +1462,7 @@ export function HomeView({
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 }

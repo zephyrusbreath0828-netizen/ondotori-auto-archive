@@ -1,7 +1,7 @@
 export type TabKey = 'home' | 'diagnosis' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history';
 
 /**
- * v1.1.4 ヘッダーメニュー
+ * v1.1.5 ヘッダーメニュー（PC版）
  *
  * ヘッダーに出すのは「ホーム / 機器管理 / 取得履歴」の3つだけ。
  * 月次CSV出力・月次データ取得・月次アーカイブ・接続テストはホーム画面の操作パネルから開く

@@ -32,6 +32,8 @@ export interface DeviceInput {
   parents: ParentLink[];
   intervalMinutes: number | null;
   enabled: boolean;
+  /** 通常表示（true）/ 通常非表示（false）。省略時は true（既存データを保持したまま追加） */
+  visibleByDefault: boolean;
   note?: string;
 }
 
@@ -225,6 +227,8 @@ function normaliseDevice(raw: unknown): MonthlyDevice | null {
     channels,
     intervalMinutes,
     enabled: raw.enabled !== false,
+    // v1.1.4: 未設定の既存データは「通常表示」として読み込む（既存情報を消去しない）
+    visibleByDefault: raw.visibleByDefault !== false,
     source,
     lastSyncAt: typeof raw.lastSyncAt === 'string' ? raw.lastSyncAt : null,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
@@ -273,6 +277,7 @@ export function initialDevices(): MonthlyDevice[] {
       channels: role === 'base' ? [] : channelsFor(model, item.channelLabels),
       intervalMinutes: item.intervalMinutes ?? null,
       enabled: true,
+      visibleByDefault: true,
       source: 'initial' as const,
       lastSyncAt: null,
       updatedAt: now,
@@ -338,6 +343,7 @@ export function upsertDevice(devices: MonthlyDevice[], input: DeviceInput): Upse
     channels: role === 'base' ? [] : channelsFor(model, input.channelLabels),
     intervalMinutes: input.intervalMinutes,
     enabled: input.enabled,
+    visibleByDefault: input.visibleByDefault,
     source: existing?.source ?? 'manual',
     lastSyncAt: existing?.lastSyncAt ?? null,
     updatedAt: new Date().toISOString(),
@@ -360,6 +366,18 @@ export function removeDevice(devices: MonthlyDevice[], id: string): MonthlyDevic
 export function setEnabled(devices: MonthlyDevice[], id: string, enabled: boolean): MonthlyDevice[] {
   const next = devices.map((item) =>
     item.id === id ? { ...item, enabled, updatedAt: new Date().toISOString() } : item,
+  );
+  saveDevices(next);
+  return next;
+}
+
+/**
+ * v1.1.4: 通常表示／通常非表示を切り替える。
+ * 表示制御だけを変える。機器の登録情報・診断履歴は削除しない。
+ */
+export function setVisibleByDefault(devices: MonthlyDevice[], id: string, visibleByDefault: boolean): MonthlyDevice[] {
+  const next = devices.map((item) =>
+    item.id === id ? { ...item, visibleByDefault, updatedAt: new Date().toISOString() } : item,
   );
   saveDevices(next);
   return next;
@@ -418,6 +436,7 @@ export function mergeRegisteredDevices(devices: MonthlyDevice[], registered: Reg
         channels: role === 'base' ? [] : apiChannels.length > 0 ? apiChannels : channelsFor(model),
         intervalMinutes: null,
         enabled: true,
+        visibleByDefault: true,
         source: 'api',
         lastSyncAt: now,
         updatedAt: now,

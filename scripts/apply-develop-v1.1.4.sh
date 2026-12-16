@@ -56,7 +56,8 @@ if [ "$VERSION" != "1.1.4" ]; then
   echo "中止: package.json の version が $VERSION です（想定は 1.1.4）。zip を取り違えていませんか。" >&2
   exit 71
 fi
-for f in src/views/HomeView.tsx src/components/HomeDeviceTable.tsx src/lib/deviceFilter.ts src/lib/filterStore.ts; do
+for f in src/views/HomeView.tsx src/components/HomeDeviceTable.tsx src/lib/deviceFilter.ts src/lib/filterStore.ts \
+         src/views/DevicesView.tsx src/lib/deviceStore.ts src/views/MonthlyView.tsx; do
   if [ ! -f "$WORK/pkg/$f" ]; then
     echo "中止: $f が zip に入っていません。" >&2
     exit 72
@@ -98,8 +99,13 @@ cat <<'EOS'
   1. git push origin develop
   2. Vercel の Preview デプロイが成功したことを確認
   3. Preview を開き、ヘッダーが「ホーム / 機器管理 / 取得履歴」の3つだけであることを確認
-  4. ホームのフィルター（シリーズ・データ取得可否・通信状態・検索）を操作し、
+  4. ホームのフィルター（シリーズ・データ取得可否・通信状態・選択状態・検索）と
+     表示切替（すべて表示／取得可能のみ／通信正常のみ／選択済みのみ／非表示機器も表示／リセット）を操作し、
      画面がAPIを呼ばずに絞り込まれることを確認（ブラウザの開発者ツールで通信なし）
+  4-1. 「機器管理」で対象機器を「通常非表示」にし、ホームでは「非表示機器も表示」でのみ出ること、
+       「全機器を一斉診断」の対象からは外れないことを確認
+  4-2. 異なるシリーズへフィルターを切り替えても、先に選んだ機器のチェックが残ることを確認
+  4-3. 条件に一致しない組み合わせで「条件に一致するデバイスがありません。」とリセットボタンが出ることを確認
   5. 一覧のチェックボックスで機器を選び、操作パネルから
      「選択した機器の月次CSVを出力」「観測データを表示」「月次データ取得」「月次アーカイブ」を確認
   6. 「全機器を一斉診断」→ 進捗・中止 → 一覧の通信状態と取得可否が更新されることを確認

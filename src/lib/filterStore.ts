@@ -1,8 +1,10 @@
 /**
  * v1.1.4 ホーム画面の絞り込み条件の保存（このブラウザのみ）
  *
- * 保存するのはシリーズ・データ取得可否・通信状態・検索語だけ。
+ * 保存するのはシリーズ・データ取得可否・通信状態・選択状態・検索語・
+ * 「非表示機器も表示」の切り替えだけ。
  * APIキー・ログインID・パスワード・セッションCookie・観測データは保存しない。
+ * 機器の選択状態（チェック）はこのキーには保存しない（画面を閉じると解除される）。
  *
  * キー: ondotori.homeFilters.v1
  */
@@ -12,9 +14,11 @@ import {
   DATA_FILTERS,
   DEFAULT_FILTERS,
   HEALTH_FILTERS,
+  SELECTION_FILTERS,
   type DataFilter,
   type HealthFilter,
   type HomeFilterState,
+  type SelectionFilter,
 } from './deviceFilter';
 
 const STORAGE_KEY = 'ondotori.homeFilters.v1';
@@ -49,7 +53,9 @@ export function loadFilters(): HomeFilterState {
       series: oneOf(parsed.series, SERIES_VALUES) ?? 'all',
       data: oneOf(parsed.data, DATA_FILTERS.map((option) => option.key)) ?? 'all',
       health: oneOf(parsed.health, HEALTH_FILTERS.map((option) => option.key)) ?? 'all',
+      selection: oneOf(parsed.selection, SELECTION_FILTERS.map((option) => option.key)) ?? 'all',
       search: typeof parsed.search === 'string' ? parsed.search.slice(0, 120) : '',
+      showHidden: parsed.showHidden === true,
     };
   } catch {
     return { ...DEFAULT_FILTERS };
@@ -67,7 +73,9 @@ export function saveFilters(state: HomeFilterState): void {
         series: state.series,
         data: state.data,
         health: state.health,
+        selection: state.selection,
         search: state.search.slice(0, 120),
+        showHidden: state.showHidden,
       }),
     );
   } catch {
@@ -85,4 +93,4 @@ export function clearFilters(): void {
   }
 }
 
-export type { DataFilter, HealthFilter };
+export type { DataFilter, HealthFilter, SelectionFilter };

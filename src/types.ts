@@ -253,6 +253,12 @@ export interface MonthlyDevice {
   /** 記録間隔（分）。null = 未設定（欠測件数を確定値として扱わない） */
   intervalMinutes: number | null;
   enabled: boolean;
+  /**
+   * v1.1.4: 通常表示（true）/ 通常非表示（false）。
+   * ホーム画面の初期表示に出すかどうかだけを決める。登録情報・診断履歴は削除しない。
+   * 全機器一斉診断の対象からは除外しない。未設定の既存データは true として扱う。
+   */
+  visibleByDefault: boolean;
   /** 登録元: 初期候補 / 手動追加 / WebStorage から取得 */
   source: 'initial' | 'manual' | 'api';
   /** 最後に WebStorage の機器一覧へ反映した日時（未確認は null） */

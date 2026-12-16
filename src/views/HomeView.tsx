@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import type { ApiErrorPayload, DeviceStatusItem, MonthlyDevice } from '../types';
 import { api, ApiClientError } from '../lib/api';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
@@ -15,13 +16,19 @@ import {
   DATA_FILTERS,
   DEFAULT_FILTERS,
   HEALTH_FILTERS,
+  SELECTION_FILTERS,
+  activeFilters,
   countByData,
   countByHealth,
+  hiddenDevices,
   isWorkTarget,
+  scopeDevices,
   selectDevices,
   type DataFilter,
+  type FilterKey,
   type HealthFilter,
   type HomeFilterState,
+  type SelectionFilter,
 } from '../lib/deviceFilter';
 import { clearFilters, loadFilters, saveFilters } from '../lib/filterStore';
 import { periodLabel, periodRange, type HomePeriodKey } from '../lib/homeStore';
@@ -119,14 +126,20 @@ function formatElapsed(seconds: number): string {
 export function HomeView({
   onNavigate,
   onOpenCsv,
+  onOpenMonthly,
+  selectedIds,
+  onSelectionChange,
 }: {
   onNavigate: (tab: TabKey) => void;
   onOpenCsv: (serials: string[]) => void;
+  onOpenMonthly: (serials: string[]) => void;
+  /** 選択状態は画面を移動しても維持する（親で保持） */
+  selectedIds: string[];
+  onSelectionChange: Dispatch<SetStateAction<string[]>>;
 }) {
   const [devices, setDevices] = useState<MonthlyDevice[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [filters, setFilters] = useState<HomeFilterState>(DEFAULT_FILTERS);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
 
   const [periodKey, setPeriodKey] = useState<HomePeriodKey>('24h');
@@ -153,6 +166,12 @@ export function HomeView({
     setLoaded(true);
   }, []);
 
+  /* 診断結果の鮮度（24時間以上前の結果に印を付ける）を1分ごとに更新する */
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     if (!loaded) return;
     saveFilters(filters);
@@ -174,10 +193,21 @@ export function HomeView({
     return counts;
   }, [devices]);
 
-  const dataCounts = useMemo(() => countByData(devices, records), [devices, records]);
-  const healthCounts = useMemo(() => countByHealth(devices, records), [devices, records]);
+  /* データ取得可否・通信状態・選択状態の台数は、他の条件（通常表示・シリーズ・検索）を適用した集合で数える */
+  const scope = useMemo(() => scopeDevices(devices, filters, selectedIds), [devices, filters, selectedIds]);
+  const dataCounts = useMemo(() => countByData(scope, records), [scope, records]);
+  const healthCounts = useMemo(() => countByHealth(scope, records), [scope, records]);
+  const selectedInScope = useMemo(
+    () => scope.filter((device) => selectedIds.includes(device.id)).length,
+    [scope, selectedIds],
+  );
 
-  const visible = useMemo(() => selectDevices(devices, records, filters), [devices, records, filters]);
+  const visible = useMemo(
+    () => selectDevices(devices, records, filters, selectedIds),
+    [devices, records, filters, selectedIds],
+  );
+  const hidden = useMemo(() => hiddenDevices(devices), [devices]);
+  const applied = useMemo(() => activeFilters(filters), [filters]);
 
   const selectedDevices = useMemo(
     () => devices.filter((device) => selectedIds.includes(device.id)),
@@ -222,19 +252,36 @@ export function HomeView({
 
   const resetFilters = () => {
     clearFilters();
-    setFilters(DEFAULT_FILTERS);
+    setFilters({ ...DEFAULT_FILTERS });
+  };
+
+  /** 「すべて表示」: 条件をすべて解除し、通常非表示の機器も含めて全件表示する */
+  const showAllDevices = () => setFilters({ ...DEFAULT_FILTERS, showHidden: true });
+
+  /** よく使う条件を1クリックで適用（他の条件は解除。非表示設定の扱いは維持する） */
+  const applyQuick = (patch: Partial<HomeFilterState>) =>
+    setFilters({ ...DEFAULT_FILTERS, showHidden: filters.showHidden, ...patch });
+
+  /** 適用中チップから、その条件だけを解除する */
+  const clearFilterKey = (key: FilterKey) => {
+    if (key === 'series') patchFilters({ series: 'all' });
+    else if (key === 'data') patchFilters({ data: 'all' });
+    else if (key === 'health') patchFilters({ health: 'all' });
+    else if (key === 'selection') patchFilters({ selection: 'all' });
+    else if (key === 'search') patchFilters({ search: '' });
+    else patchFilters({ showHidden: false });
   };
 
   const toggleDevice = (device: MonthlyDevice) => {
     if (!device.enabled) return;
-    setSelectedIds((current) =>
+    onSelectionChange((current) =>
       current.includes(device.id) ? current.filter((id) => id !== device.id) : [...current, device.id],
     );
   };
 
   const toggleAllVisible = () => {
     const selectable = visible.filter((device) => device.enabled);
-    setSelectedIds((current) => {
+    onSelectionChange((current) => {
       const allSelected = selectable.length > 0 && selectable.every((device) => current.includes(device.id));
       if (allSelected) return current.filter((id) => !selectable.some((device) => device.id === id));
       return [...new Set([...current, ...selectable.map((device) => device.id)])];
@@ -422,6 +469,27 @@ export function HomeView({
   const statusTone = shownVerdict ? HEALTH_TONE[shownVerdict.health] : 'border-line bg-paper text-ink-mute';
   const csvSerials = workSelected.map((device) => device.serialNumber);
 
+  /** CSV出力の前に、対象機器の一覧を確認する（通信状態が異常でも出力は禁止しない） */
+  const requestCsv = () => {
+    if (csvSerials.length === 0) return;
+    const lines = workSelected.map((device) => `・${device.deviceName}（${device.model}／${device.serialNumber}）`);
+    const shown = lines.slice(0, 15).join('\n');
+    const more = lines.length > 15 ? `\n…ほか ${lines.length - 15}台` : '';
+    const excluded = selectedDevices.length - workSelected.length;
+    const message =
+      `選択した機器のうち ${workSelected.length} 台の月次CSVを出力します。よろしいですか？\n\n` +
+      `${shown}${more}` +
+      (excluded > 0 ? `\n\n（親機・無効の ${excluded} 台は対象外です）` : '') +
+      '\n\n※ 通信状態が異常でも、過去データを取得できる場合があります（診断結果でCSV出力を制限していません）。';
+    if (window.confirm(message)) onOpenCsv(csvSerials);
+  };
+
+  /** 月次データ取得へ、選択した機器を引き継ぐ */
+  const requestMonthly = () => {
+    if (csvSerials.length === 0) return;
+    onOpenMonthly(csvSerials);
+  };
+
   return (
     <div className="space-y-5">
       <section>
@@ -435,6 +503,28 @@ export function HomeView({
           </div>
           <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.4</span>
         </div>
+      </section>
+
+      {/* 件数（登録・表示・選択・非表示） */}
+      <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" aria-label="機器の件数">
+        <Metric label="登録機器数" value={`${devices.length} 台`} sub="登録情報の合計（通常非表示も含む）" />
+        <Metric
+          label="表示機器数"
+          value={`${visible.length} 台`}
+          sub={applied.length > 0 ? `条件 ${applied.length} 件を適用中` : '条件なし（全件表示）'}
+        />
+        <Metric
+          label="選択機器数"
+          value={`${selectedDevices.length} 台`}
+          sub={`うち取得対象 ${workSelected.length} 台`}
+          tone={selectedDevices.length > 0 ? 'ok' : undefined}
+        />
+        <Metric
+          label="非表示機器数"
+          value={`${hidden.length} 台`}
+          sub={filters.showHidden ? 'いまは表示しています（通常非表示）' : '通常非表示の設定'}
+          tone={hidden.length > 0 ? 'warn' : undefined}
+        />
       </section>
 
       {notice && <Notice tone="info" title={notice} />}
@@ -452,7 +542,7 @@ export function HomeView({
         </header>
 
         <div className="space-y-3 px-5 py-4">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
               <label htmlFor="home-series" className="label">シリーズ</label>
               <select
@@ -500,6 +590,27 @@ export function HomeView({
               </select>
             </div>
             <div>
+              <label htmlFor="home-selection" className="label">選択状態</label>
+              <select
+                id="home-selection"
+                className="input mt-0 h-10 px-2 text-[12.5px]"
+                value={filters.selection}
+                onChange={(event) => patchFilters({ selection: event.target.value as SelectionFilter })}
+              >
+                {SELECTION_FILTERS.map((option) => (
+                  <option key={option.key} value={option.key}>
+                    {option.label}（
+                    {option.key === 'selected'
+                      ? selectedInScope
+                      : option.key === 'unselected'
+                        ? scope.length - selectedInScope
+                        : scope.length}
+                    台）
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label htmlFor="home-search" className="label">検索（機器名・型番・シリアル）</label>
               <input
                 id="home-search"
@@ -512,13 +623,57 @@ export function HomeView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-            <button type="button" className="btn-ghost h-8 px-2.5 text-[11.5px]" onClick={resetFilters}>
-              条件をリセット
-            </button>
+          <div className="space-y-2.5 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-primary h-8 px-2.5 text-[11.5px]" onClick={showAllDevices}>
+                すべて表示
+              </button>
+              <button type="button" className="btn-ghost h-8 px-2.5 text-[11.5px]" onClick={() => applyQuick({ data: 'ok' })}>
+                取得可能な機器のみ表示
+              </button>
+              <button type="button" className="btn-ghost h-8 px-2.5 text-[11.5px]" onClick={() => applyQuick({ health: 'normal' })}>
+                通信正常な機器のみ表示
+              </button>
+              <button type="button" className="btn-ghost h-8 px-2.5 text-[11.5px]" onClick={() => applyQuick({ selection: 'selected' })}>
+                選択済みのみ表示
+              </button>
+              <button
+                type="button"
+                className={`h-8 rounded border px-2.5 text-[11.5px] font-semibold ${
+                  filters.showHidden ? 'border-accent/30 bg-accent-soft text-accent-dark' : 'border-line bg-white text-ink-soft'
+                }`}
+                aria-pressed={filters.showHidden}
+                title="通常非表示に設定した機器を一覧に含めます（登録情報は変更しません）"
+                onClick={() => patchFilters({ showHidden: !filters.showHidden })}
+              >
+                非表示機器も表示{hidden.length > 0 ? `（${hidden.length}台）` : ''}
+              </button>
+              <button type="button" className="btn-secondary h-8 px-2.5 text-[11.5px]" onClick={resetFilters}>
+                フィルターをリセット
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">
+                {applied.length === 0 ? '条件なし（全件表示）' : `適用中 ${applied.length} 件`}
+              </span>
+              {applied.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-2 py-[2px] text-[10.5px] font-semibold text-accent-dark"
+                  title="この条件だけを解除"
+                  onClick={() => clearFilterKey(chip.key)}
+                >
+                  {chip.label}
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
+            </div>
+
             <p className="text-[10.5px] leading-relaxed text-ink-mute">
-              4つの条件は組み合わせて使えます。フィルターを変更してもAPIへは送信しません（保存済みの診断結果で絞り込むだけです）。
-              未診断の機器も一覧から消えません。
+              5つの条件は組み合わせて使えます。フィルターを変更してもAPIへは送信しません（登録情報と保存済みの診断結果で絞り込むだけです）。
+              未診断の機器は「未診断」として表示し、取得不可とは判定しません。フィルターで非表示になっても選択（チェック）は解除しません。
             </p>
           </div>
         </div>
@@ -581,7 +736,7 @@ export function HomeView({
                 type="button"
                 className="btn-ghost h-8 px-2.5 text-[11.5px]"
                 disabled={selectedIds.length === 0}
-                onClick={() => setSelectedIds([])}
+                onClick={() => onSelectionChange([])}
               >
                 選択解除
               </button>
@@ -629,9 +784,15 @@ export function HomeView({
           {diagNotice && <Notice tone="info" title={diagNotice} />}
 
           {visible.length === 0 ? (
-            <p className="rounded border border-line bg-paper/50 px-4 py-6 text-center text-[12px] text-ink-mute">
-              条件に一致する機器がありません。シリーズ・データ取得可否・通信状態・検索語を変更してください。
-            </p>
+            <div className="rounded border border-line bg-paper/50 px-4 py-6 text-center">
+              <p className="text-[12.5px] font-semibold text-ink">条件に一致するデバイスがありません。</p>
+              <p className="mt-1 text-[11px] text-ink-mute">
+                条件を緩めるか、フィルターをリセットしてください（登録情報は削除していません）。
+              </p>
+              <button type="button" className="btn-secondary mt-3 h-9 px-3 text-[12.5px]" onClick={resetFilters}>
+                フィルターをリセット
+              </button>
+            </div>
           ) : (
             <HomeDeviceTable
               devices={visible}
@@ -640,6 +801,7 @@ export function HomeView({
               selectedIds={selectedIds}
               running={run.running}
               activeSerials={run.activeSerials}
+              now={Math.floor(now / 1000)}
               onToggle={toggleDevice}
               onToggleAll={toggleAllVisible}
               onDiagnose={handleDiagnoseOne}
@@ -656,7 +818,8 @@ export function HomeView({
               保存済みの診断結果を消去
             </button>
             <p className="text-[10px] leading-relaxed text-ink-mute">
-              一覧の状態はこのブラウザに保存された「前回診断結果」です（最終診断日時を併記）。現在の通信状態ではありません。
+              一覧の状態はこのブラウザに保存された「前回診断結果」です（最終診断日時を併記。24時間を過ぎた結果は「24時間以上前の結果」と表示）。
+              現在の通信状態ではありません。「全機器を一斉診断」は通常非表示の機器も含めた有効な全機器が対象、「表示中の機器を診断」はフィルターに一致する機器だけが対象です。
               保存するのはシリアル番号・最終診断日時・診断結果だけで、APIキー・パスワード・セッション情報は保存しません。
             </p>
           </div>
@@ -682,12 +845,38 @@ export function HomeView({
             </p>
           ) : (
             <>
+              <details className="rounded border border-line bg-paper/40 px-3 py-2">
+                <summary className="cursor-pointer text-[11.5px] font-semibold text-ink-soft">
+                  選択した機器の一覧（{selectedDevices.length}台 / うちCSV・取得の対象 {workSelected.length}台）
+                </summary>
+                <ul className="mt-2 space-y-1">
+                  {selectedDevices.map((device) => (
+                    <li key={device.id} className="flex flex-wrap items-baseline gap-2 text-[11.5px] text-ink-soft">
+                      <span className="font-semibold text-ink">{device.deviceName}</span>
+                      <span className="font-mono text-[10.5px] text-ink-mute">
+                        {device.model}／{device.serialNumber}
+                      </span>
+                      {!isWorkTarget(device) && (
+                        <span className="rounded border border-line bg-white px-1 text-[9.5px] text-ink-mute">
+                          {device.role === 'base' ? '親機（対象外）' : '無効（対象外）'}
+                        </span>
+                      )}
+                      {records[device.serialNumber] && (
+                        <span className="text-[10px] text-ink-mute">
+                          診断 {statusTimeLabel(records[device.serialNumber].lastDiagnosedAt)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   className="btn-primary h-10 px-3.5 text-[12.5px]"
                   disabled={csvSerials.length === 0}
-                  onClick={() => onOpenCsv(csvSerials)}
+                  onClick={requestCsv}
                 >
                   選択した機器の月次CSVを出力（{csvSerials.length}台）
                 </button>
@@ -699,19 +888,25 @@ export function HomeView({
                 >
                   選択した機器の観測データを表示
                 </button>
-                <button type="button" className="btn-secondary h-10 px-3 text-[12.5px]" onClick={() => onNavigate('monthly')}>
-                  月次データ取得
+                <button
+                  type="button"
+                  className="btn-secondary h-10 px-3 text-[12.5px]"
+                  disabled={csvSerials.length === 0}
+                  onClick={requestMonthly}
+                >
+                  月次データ取得（選択 {csvSerials.length}台）
                 </button>
                 <button type="button" className="btn-secondary h-10 px-3 text-[12.5px]" onClick={() => onNavigate('archive')}>
                   月次アーカイブ
                 </button>
-                <button type="button" className="btn-ghost h-10 px-3 text-[12px]" onClick={() => setSelectedIds([])}>
+                <button type="button" className="btn-ghost h-10 px-3 text-[12px]" onClick={() => onSelectionChange([])}>
                   選択解除
                 </button>
               </div>
               <p className="text-[10.5px] leading-relaxed text-ink-mute">
                 親機（計測値なし）と無効な機器は月次CSV・観測データ取得の対象外です（診断は可能です）。
-                月次CSV出力は物件の年月を選ぶ画面へ進みます。選択した機器はそのまま引き継がれます。
+                月次CSV出力は物件の年月を選ぶ画面へ進み、選択した機器はそのまま引き継がれます。
+                通信状態が異常でも過去データを取得できる場合があるため、診断結果でCSV出力を禁止していません。
               </p>
             </>
           )}

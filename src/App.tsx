@@ -30,6 +30,10 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>('home');
   /** ホーム画面の操作パネルから引き継ぐシリアル番号（複数可） */
   const [csvSerials, setCsvSerials] = useState<string[] | null>(null);
+  /** ホーム画面の選択状態（画面を移動しても維持する） */
+  const [homeSelection, setHomeSelection] = useState<string[]>([]);
+  /** ホームから「月次データ取得」へ引き継ぐシリアル番号 */
+  const [monthlySerials, setMonthlySerials] = useState<string[] | null>(null);
 
   const loadSession = useCallback(async () => {
     try {
@@ -58,6 +62,8 @@ export default function App() {
       setSession(null);
       setTab('home');
       setCsvSerials(null);
+      setMonthlySerials(null);
+      setHomeSelection([]);
     }
   };
 
@@ -160,9 +166,15 @@ export default function App() {
         {tab === 'home' && (
           <HomeView
             onNavigate={setTab}
+            selectedIds={homeSelection}
+            onSelectionChange={setHomeSelection}
             onOpenCsv={(serials) => {
               setCsvSerials(serials);
               setTab('csv');
+            }}
+            onOpenMonthly={(serials) => {
+              setMonthlySerials(serials);
+              setTab('monthly');
             }}
           />
         )}
@@ -170,7 +182,13 @@ export default function App() {
         {tab === 'csv' && (
           <MonthlyCsvView initialSerials={csvSerials} onInitialConsumed={consumeCsvSerials} />
         )}
-        {tab === 'monthly' && <MonthlyView onNavigate={setTab} />}
+        {tab === 'monthly' && (
+          <MonthlyView
+            onNavigate={setTab}
+            initialSerials={monthlySerials}
+            onInitialConsumed={() => setMonthlySerials(null)}
+          />
+        )}
         {tab === 'archive' && <ArchiveView />}
         {tab === 'devices' && <DevicesView supabaseReady={Boolean(setup?.supabase)} />}
         {tab === 'history' && <HistoryView />}

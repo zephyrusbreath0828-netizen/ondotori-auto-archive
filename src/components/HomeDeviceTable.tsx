@@ -1,6 +1,7 @@
 import type { DiagnosisRecord, MonthlyDevice } from '../types';
 import { DATA_STATE_LABEL, DATA_STATE_TONE, seriesOfDevice } from '../lib/diagnosis';
 import { HEALTH_LABEL, HEALTH_TONE, statusTimeLabel } from '../lib/deviceStatus';
+import { isDefaultVisible, isStaleRecord } from '../lib/deviceFilter';
 
 /**
  * v1.1.4 ホーム画面のデバイス一覧
@@ -8,6 +9,7 @@ import { HEALTH_LABEL, HEALTH_TONE, statusTimeLabel } from '../lib/deviceStatus'
  * 表示するだけでAPIは呼ばない（保存済みの前回診断結果を表示する）。
  * 診断前（診断結果なし）でも全機器を一覧に表示し、状態は「未診断」と示す。
  * 選択チェックボックスは月次CSV・観測データ取得などの操作対象を選ぶためのもの。
+ * フィルターで非表示になっても選択（チェック）は解除しない。
  */
 
 function Badge({ tone, label, title }: { tone: string; label: string; title?: string }) {
@@ -31,6 +33,7 @@ export function HomeDeviceTable({
   selectedIds,
   running,
   activeSerials,
+  now,
   onToggle,
   onToggleAll,
   onDiagnose,
@@ -41,6 +44,8 @@ export function HomeDeviceTable({
   selectedIds: string[];
   running: boolean;
   activeSerials: string[];
+  /** 診断結果の鮮度判定に使う現在時刻（UNIX秒） */
+  now: number;
   onToggle: (device: MonthlyDevice) => void;
   onToggleAll: () => void;
   onDiagnose: (device: MonthlyDevice) => void;
@@ -50,7 +55,7 @@ export function HomeDeviceTable({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[900px] border-collapse text-left align-top">
+      <table className="w-full min-w-[940px] border-collapse text-left align-top">
         <thead>
           <tr className="border-b border-line">
             <th className="w-8 px-2 py-2" aria-label="選択">
@@ -78,6 +83,7 @@ export function HomeDeviceTable({
             const record = records[device.serialNumber] ?? null;
             const active = activeSerials.includes(device.serialNumber);
             const checked = selectedIds.includes(device.id);
+            const stale = record ? isStaleRecord(record, now) : false;
             return (
               <tr
                 key={device.id}
@@ -111,6 +117,14 @@ export function HomeDeviceTable({
                         無効
                       </span>
                     )}
+                    {!isDefaultVisible(device) && (
+                      <span
+                        className="ml-1.5 rounded border border-warn/30 bg-warn/[0.06] px-1 py-[1px] text-[9.5px] font-normal text-warn"
+                        title="通常非表示の設定です。登録情報と診断履歴は保持されています（機器管理で変更できます）。"
+                      >
+                        通常非表示
+                      </span>
+                    )}
                   </p>
                   <p className="mt-0.5 text-[10px] text-ink-mute">
                     {device.location || '設置場所未設定'}
@@ -123,7 +137,13 @@ export function HomeDeviceTable({
                   <Badge
                     tone={record ? HEALTH_TONE[record.health] : UNDIAGNOSED_TONE}
                     label={record ? HEALTH_LABEL[record.health] : '未診断'}
-                    title={record?.healthReason ?? 'まだ診断していません。'}
+                    title={
+                      record
+                        ? stale
+                          ? `${record.healthReason}（診断日時が古いため参考値です。再診断してください）`
+                          : record.healthReason
+                        : 'まだ診断していません。'
+                    }
                   />
                   {record?.healthReason && (
                     <p className="mt-1 line-clamp-2 max-w-[200px] text-[10px] leading-snug text-ink-mute" title={record.healthReason}>
@@ -147,7 +167,9 @@ export function HomeDeviceTable({
                   {record ? (
                     <>
                       <p className="num text-[11px] text-ink-soft">{statusTimeLabel(record.lastDiagnosedAt)}</p>
-                      <p className="mt-0.5 text-[9.5px] text-ink-mute">前回診断結果</p>
+                      <p className={`mt-0.5 text-[9.5px] ${stale ? 'font-semibold text-warn' : 'text-ink-mute'}`}>
+                        {stale ? '24時間以上前の結果' : '前回診断結果'}
+                      </p>
                     </>
                   ) : (
                     <p className="text-[11px] text-ink-mute">—</p>

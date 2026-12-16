@@ -12,9 +12,11 @@ import {
   saveStatusCache,
   serialExists,
   setEnabled,
+  setVisibleByDefault,
   upsertDevice,
   validateDevice,
 } from '../lib/deviceStore';
+import { isDefaultVisible } from '../lib/deviceFilter';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
 import {
   DEFAULT_MODEL,
@@ -46,6 +48,7 @@ interface FormState {
   intervalChoice: string;
   customInterval: string;
   enabled: boolean;
+  visibleByDefault: boolean;
   note: string;
 }
 
@@ -60,6 +63,7 @@ const EMPTY_FORM: FormState = {
   intervalChoice: '',
   customInterval: '10',
   enabled: true,
+  visibleByDefault: true,
   note: '',
 };
 
@@ -106,6 +110,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       intervalChoice: interval === null ? '' : isPreset ? String(interval) : 'custom',
       customInterval: interval === null ? '10' : String(interval),
       enabled: device.enabled,
+      visibleByDefault: device.visibleByDefault !== false,
       note: device.note,
     });
     setParentPick('');
@@ -154,6 +159,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       parents: form.parents,
       intervalMinutes,
       enabled: form.enabled,
+      visibleByDefault: form.visibleByDefault,
       note: form.note,
     };
 
@@ -265,6 +271,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
 
   const nowSeconds = Math.floor(Date.now() / 1000);
   const enabledCount = devices.filter((device) => device.enabled).length;
+  const hiddenCount = devices.filter((device) => !isDefaultVisible(device)).length;
 
   return (
     <div className="space-y-5">
@@ -315,7 +322,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
           />
         </label>
         <span className="self-center font-mono text-[11px] text-ink-mute">
-          {enabledCount} / {devices.length} 有効
+          {enabledCount} / {devices.length} 有効 · 通常非表示 {hiddenCount} 台
           {checkedAt ? ` · 状態確認 ${statusTimeLabel(checkedAt)}` : ' · 状態未確認'}
         </span>
       </div>
@@ -506,6 +513,23 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
               有効（月次取得の選択候補に表示する）
             </label>
 
+            <div>
+              <label htmlFor="m-visible" className="label">通常表示（ホーム画面の一覧）</label>
+              <select
+                id="m-visible"
+                className="input px-2"
+                value={form.visibleByDefault ? 'show' : 'hide'}
+                onChange={(event) => setForm({ ...form, visibleByDefault: event.target.value === 'show' })}
+              >
+                <option value="show">通常表示（ホームの一覧に最初から表示する）</option>
+                <option value="hide">通常非表示（「非表示機器も表示」で表示する）</option>
+              </select>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-ink-mute">
+                通常非表示でも登録情報と診断履歴は保持します（削除しません）。全機器一斉診断の対象からは除外しません。
+                フィルターによる非表示と同じく、一時的な表示制御です。
+              </p>
+            </div>
+
             {formError && <p className="text-[11.5px] text-err">{formError}</p>}
 
             <div className="flex gap-2 pt-1">
@@ -546,6 +570,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">間隔</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通信状態</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通常表示</th>
                       <th className="px-4 py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">操作</th>
                     </tr>
                   </thead>
@@ -596,9 +621,29 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                             </span>
                             <p className="mt-0.5 max-w-[220px] text-[10px] leading-snug text-ink-mute">{verdict.reason}</p>
                           </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                                isDefaultVisible(device)
+                                  ? 'border-line bg-white text-ink-soft'
+                                  : 'border-warn/30 bg-warn/[0.06] text-warn'
+                              }`}
+                            >
+                              {isDefaultVisible(device) ? '通常表示' : '通常非表示'}
+                            </span>
+                          </td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
                             <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => beginEdit(device)} disabled={busy}>
                               編集
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost h-7 px-2 text-[11.5px]"
+                              onClick={() => persist(setVisibleByDefault(devices, device.id, !isDefaultVisible(device)))}
+                              disabled={busy}
+                              title="登録情報と診断履歴は保持したまま、ホームの初期表示だけを切り替えます"
+                            >
+                              {isDefaultVisible(device) ? '通常非表示に' : '通常表示に'}
                             </button>
                             <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => toggle(device)} disabled={busy}>
                               {device.enabled ? '無効化' : '有効化'}

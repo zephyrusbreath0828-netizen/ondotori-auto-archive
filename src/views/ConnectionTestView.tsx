@@ -50,8 +50,8 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
     setSerial(device.serialNumber);
     setDeviceName((current) => current || device.deviceName);
     setLocation((current) => current || device.location);
-    setCh1Name((current) => current || device.ch1Name);
-    setCh2Name((current) => current || device.ch2Name);
+    setCh1Name((current) => current || device.channels[0]?.label || '');
+    setCh2Name((current) => current || device.channels[1]?.label || '');
   };
 
   const validateSerial = (): string | null => {
@@ -138,7 +138,7 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">接続テスト</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
-          公式API経由で TR-71wb の観測データを取得します。値は実データのみを表示し、欠損値は補完しません。
+          公式API経由で TR7シリーズ（TR-71wb / TR-71nw / TR-72wb）の観測データを取得します。値は実データのみを表示し、欠損値は補完しません。
         </p>
       </div>
 

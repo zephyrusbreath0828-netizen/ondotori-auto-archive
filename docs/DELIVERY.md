@@ -969,3 +969,63 @@ ZIPに収録するのは `status === 'ok'` の機器のみです。
 - Excel 実機でのCSV文字化け確認（UTF-8 BOMのみ担保）
 - ブラウザ実機でのlocalStorage保存・JSON移行（Node上でのロジック検証のみ）
 - Cron の実発火（本番Cronは無効のまま）
+
+---
+
+## 付録I. v1.1.1 シリーズ統合（TR7・RTR500B・RTR-500）
+
+### I-1. 公式APIの対応範囲（2026-12 時点の公式仕様）
+
+| API | 対象機種（公式仕様の記載） | 本アプリでの利用 |
+|---|---|---|
+| `POST /v1/devices/current` | TR7A2/7A, TR-7nw/wb/wf, TR4A, RTR500B(HTTPS/FTP), RTR-500, TR32B | 登録機器一覧・現在値（全機種） |
+| `POST /v1/devices/latest-data` | TR7A2/7A, TR-7nw/wb/wf, TR4A, TR32B | 記録データの最終日時（TR7のみ） |
+| `POST /v1/devices/data` | TR7A2/7A, TR-7nw/wb/wf, TR4A, TR32B | 月次CSV（TR7のみ） |
+
+出典: 現在値 https://ondotori.webstorage.jp/docs/api/reference/devices_device.html ／
+データ https://ondotori.webstorage.jp/docs/api/reference/devices_data.html ／
+直近データ https://ondotori.webstorage.jp/docs/api/reference/devices_latest-data.html
+
+このため **RTR500B／RTR-500 シリーズは「登録・選択・現在値の表示」はできるが、月次CSVは作成しない**。
+`src/lib/models.ts` の `data: 'supported' | 'unsupported'` で機種ごとに管理し、
+実機で取得を確認できた機種だけ `'supported'` に変更する（機器登録対応とは別項目）。
+
+### I-2. 初期登録20台
+
+TR7シリーズ5台（アッケシソ／トマト／給液タンク／中3／屋外(机中)）、
+RTR500Bシリーズ11台（親機 RTR500BM 52A308CF・RTR500BW 585822AC、子機9台）、
+RTR-500シリーズ4台（RTR-576 52C42093、RTR-574 3台）。
+
+- 52C42093 は「tomato1」と「tomato」の2行で提示されたが、**実体は1台**のため1件だけ登録し、
+  機器名は `tomato1`、補足に「別名 tomato」を保持する（重複登録禁止の条件）。
+- 親機と子機の対応は指定情報に含まれていないため初期値は未設定。`/devices/current` の
+  `baseunit` から自動で関連付けられる（1台の子機に複数の親機を保持できる）。
+- 最終更新日時・通信状態は初期値として固定しない（未取得は「—」「状態不明」）。
+
+### I-3. データ構造（localStorage `ondotori.monthlyDevices.v3`）
+
+`MonthlyDevice` に `series`（tr7/rtr500b/rtr500/other）、`role`（logger/base）、
+`parents: {serial, model}[]`、`channels: {key, label, unit}[]` を追加。
+v2 / v1 の `ch1Name` / `ch2Name` は読み込み時に `channels` へ移行する。同一シリアルは1件に統合。
+
+### I-4. CSV仕様
+
+列は `観測日時, 機器名, シリアル番号, 型番, CH1 <表示名> (<単位>), CH2 …`。
+チャンネル数は機種に追従（RTR502B=1列、TR-72wb/RTR503B=2列、RTR-576=3列）。
+UTF-8 BOM・CRLF・JST `YYYY/MM/DD HH:mm`。ファイル名 `ondotori_<シリアル>_YYYY_MM.csv`。
+
+### I-5. 通信状態（5分類）
+
+`正常更新 / 更新遅延 / 通信エラー / 停止疑い / 状態不明`。
+記録間隔が未設定なら「状態不明」（時間差で断定しない）。
+`通信エラー` は API 失敗または計測エラー値 E0〜E3 を受信した場合。
+親機は計測値を持たないため判定せず「状態不明（親機）」。
+通信エラーの機器も一覧から自動削除しない。
+
+### I-6. 検証結果（サンドボックス）
+
+- `npm run typecheck` 0エラー、`vite build` 成功（`index-6LrU1xgG.js` 273.70 kB / CSS 24.42 kB）
+- ロジック検証 14/14 PASS（初期20台・シリーズ分類・親機除外・機種別CH・取得対応・重複拒否・
+  編集時のCH追従・複数親機の統合・名称非上書き・旧JSON移行・CSV列/単位・1ch機種・欠測/E値・状態5分類）
+- 未検証: 実T&D API（`/devices/current` の全件応答、`/devices/data` の実データ）、
+  実機20台の状態表示、Vercel Preview デプロイ、Excel での表示、ブラウザ実機の localStorage。

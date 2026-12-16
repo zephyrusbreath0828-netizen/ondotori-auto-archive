@@ -12,16 +12,16 @@ import {
   type MonthlyPoint,
 } from '../lib/monthlyChunks';
 import {
-  deviceOptionLabel,
   loadDevices,
   loadStatusCache,
   mergeRegisteredDevices,
   monthLabel,
+  parentLabel,
   saveStatusCache,
   yearOptions,
 } from '../lib/deviceStore';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
-import { isSupportedModel } from '../lib/models';
+import { SERIES, dataNoteOf, findModel, isDataSupported } from '../lib/models';
 import { createZip, downloadBlob } from '../lib/zip';
 import { downloadCsv } from '../lib/csv';
 import { Notice } from '../components/Notice';
@@ -30,6 +30,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 /** レートリミット（/devices/current は 10回/120秒）に配慮した最短間隔 */
 const REFRESH_COOLDOWN_MS = 20_000;
+/** 1回の状態確認で指定できる台数（サーバー側 MAX_STATUS_SERIALS と揃える） */
+const STATUS_BATCH = 10;
+const STATUS_BATCH_GAP_MS = 1_500;
 
 const STATUS_LABEL: Record<MonthlyStatus, string> = {
   ok: '成功',
@@ -43,6 +46,18 @@ const STATUS_TONE: Record<MonthlyStatus, string> = {
   failed: 'border-err/30 bg-err/[0.06] text-err',
 };
 
+/** 選択できる機器か（親機・無効・履歴取得対象外は選択不可） */
+function selectable(device: MonthlyDevice): boolean {
+  return device.enabled && device.role !== 'base' && isDataSupported(device.model);
+}
+
+function unselectableReason(device: MonthlyDevice): string {
+  if (device.role === 'base') return '親機（ベースユニット）は計測値を持たないため、月次CSVの対象外です。';
+  if (!device.enabled) return 'この機器は「無効」に設定されています（機器管理で有効にできます）。';
+  if (!isDataSupported(device.model)) return dataNoteOf(device.model);
+  return '';
+}
+
 export function MonthlyCsvView() {
   const now = new Date();
   const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -52,7 +67,6 @@ export function MonthlyCsvView() {
   const [statusMap, setStatusMap] = useState<Record<string, DeviceStatusItem>>({});
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
-  const [pickId, setPickId] = useState('');
 
   const [year, setYear] = useState(previous.getFullYear());
   const [month, setMonth] = useState(previous.getMonth() + 1);
@@ -68,7 +82,7 @@ export function MonthlyCsvView() {
   useEffect(() => {
     const stored = loadDevices();
     setDevices(stored);
-    setSelected(stored.filter((device) => device.enabled && isSupportedModel(device.model)).map((device) => device.id));
+    setSelected(stored.filter((device) => selectable(device)).map((device) => device.id));
     const cache = loadStatusCache();
     setStatusMap(cache.items);
     setCheckedAt(cache.checkedAt);
@@ -77,34 +91,35 @@ export function MonthlyCsvView() {
   const { start, end } = monthRangeJst(year, month);
 
   const selectedDevices = useMemo(
-    () => devices.filter((device) => selected.includes(device.id)),
+    () => devices.filter((device) => selected.includes(device.id) && selectable(device)),
     [devices, selected],
   );
 
-  const candidates = useMemo(
-    () => devices.filter((device) => device.enabled && isSupportedModel(device.model) && !selected.includes(device.id)),
-    [devices, selected],
+  const selectableDevices = useMemo(() => devices.filter((device) => selectable(device)), [devices]);
+
+  const grouped = useMemo(
+    () =>
+      SERIES.map((series) => ({
+        ...series,
+        devices: devices.filter((device) => device.series === series.id),
+      })).filter((group) => group.devices.length > 0),
+    [devices],
   );
 
-  const selectAll = () => {
-    setSelected(devices.filter((device) => device.enabled && isSupportedModel(device.model)).map((device) => device.id));
+  const toggle = (device: MonthlyDevice) => {
+    if (!selectable(device)) return;
+    setSelected((current) =>
+      current.includes(device.id) ? current.filter((id) => id !== device.id) : [...current, device.id],
+    );
   };
 
+  const selectAll = () => setSelected(selectableDevices.map((device) => device.id));
   const clearSelection = () => setSelected([]);
-
-  const addDevice = () => {
-    if (!pickId) {
-      setInfo('プルダウンから機器を選んでください。');
-      return;
-    }
-    setSelected((current) => (current.includes(pickId) ? current : [...current, pickId]));
-    setPickId('');
-    setInfo(null);
-  };
 
   const refreshStatus = useCallback(
     async (serials: string[]) => {
-      if (serials.length === 0) {
+      const unique = [...new Set(serials)];
+      if (unique.length === 0) {
         setInfo('状態を確認する機器がありません。');
         return;
       }
@@ -115,21 +130,27 @@ export function MonthlyCsvView() {
       setStatusBusy(true);
       setError(null);
       try {
-        const result = await api.deviceStatus(serials.slice(0, 10));
         const next: Record<string, DeviceStatusItem> = { ...statusMap };
-        for (const item of result.items) next[item.serial] = item;
-        saveStatusCache(next, result.checkedAt);
+        let latestCheckedAt = checkedAt;
+        for (let index = 0; index < unique.length; index += STATUS_BATCH) {
+          const batch = unique.slice(index, index + STATUS_BATCH);
+          const result = await api.deviceStatus(batch);
+          for (const item of result.items) next[item.serial] = item;
+          latestCheckedAt = result.checkedAt;
+          if (index + STATUS_BATCH < unique.length) await sleep(STATUS_BATCH_GAP_MS);
+        }
+        saveStatusCache(next, latestCheckedAt ?? Math.floor(Date.now() / 1000));
         setStatusMap(next);
-        setCheckedAt(result.checkedAt);
+        setCheckedAt(latestCheckedAt);
         lastRefreshRef.current = Date.now();
-        setInfo(`${serials.length}台の稼働状態を更新しました（重複する機器は最新の結果で上書き）。`);
+        setInfo(`${unique.length}台の状態を更新しました（${STATUS_BATCH}台ずつに分けて取得）。`);
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : '稼働状態の取得に失敗しました。');
+        setError(caught instanceof Error ? caught.message : '状態の取得に失敗しました。');
       } finally {
         setStatusBusy(false);
       }
     },
-    [statusMap],
+    [statusMap, checkedAt],
   );
 
   const refreshRegistered = async () => {
@@ -145,7 +166,7 @@ export function MonthlyCsvView() {
       setDevices(merged.devices);
       lastRefreshRef.current = Date.now();
       setInfo(
-        `WebStorage の登録機器 ${result.devices.length} 台を確認しました。新規 ${merged.added.length} 台を候補に追加しました。`,
+        `WebStorage の登録機器 ${result.devices.length} 台を確認しました。新規 ${merged.added.length} 台を候補に追加し、${merged.updated} 台の関連付けを更新しました。`,
       );
     } catch (caught) {
       setError(
@@ -175,7 +196,7 @@ export function MonthlyCsvView() {
 
       const response = await api.monthlyChunk({ serial: device.serialNumber, from: plan.from, to: plan.to });
       if (!response.complete) truncatedChunks += 1;
-      for (const row of response.rows) points.push({ t: row.t, ch1: row.ch1, ch2: row.ch2 });
+      for (const row of response.rows) points.push({ t: row.t, values: row.values });
 
       if (plan.index < plans.length - 1) await sleep(3400);
     }
@@ -202,6 +223,7 @@ export function MonthlyCsvView() {
       deviceId: device.id,
       serialNumber: device.serialNumber,
       deviceName: device.deviceName,
+      model: device.model,
       year: targetYear,
       month: targetMonth,
       status,
@@ -219,14 +241,22 @@ export function MonthlyCsvView() {
       fileName: csvFileName(device.serialNumber, targetYear, targetMonth),
       csv:
         merged.points.length > 0
-          ? buildDeviceCsv(device.serialNumber, device.deviceName, merged.points, device.ch1Name, device.ch2Name)
+          ? buildDeviceCsv(
+              {
+                serialNumber: device.serialNumber,
+                deviceName: device.deviceName,
+                model: device.model,
+                channels: device.channels.length > 0 ? device.channels : [{ label: 'CH1', unit: '' }],
+              },
+              merged.points,
+            )
           : null,
     };
   };
 
   const runAll = async () => {
     if (selectedDevices.length === 0) {
-      setError('取得する機器を1台以上選んでください。');
+      setError('取得する機器を1台以上選んでください（親機と取得対象外の機種は選択できません）。');
       return;
     }
     setBusy(true);
@@ -247,6 +277,7 @@ export function MonthlyCsvView() {
             deviceId: device.id,
             serialNumber: device.serialNumber,
             deviceName: device.deviceName,
+            model: device.model,
             year,
             month,
             status: 'failed',
@@ -326,7 +357,7 @@ export function MonthlyCsvView() {
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">月次CSV出力</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
-          年と月を選び、WebStorage に登録した機器を選ぶだけで、月次データを取得してCSVにします。
+          年と月を選び、シリーズ別の一覧から機器にチェックを入れるだけで、月次データを取得してCSVにします。
           シリアル番号を入力し直す必要はありません。機器情報はこのブラウザに保存されます。
         </p>
       </div>
@@ -368,11 +399,11 @@ export function MonthlyCsvView() {
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex items-baseline gap-2">
             <span className="font-mono text-[10px] font-bold text-accent">02</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">機器を選択</h2>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">機器を選択（シリーズ別）</h2>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={selectAll} disabled={busy}>
-              全機器を選択
+              全選択
             </button>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={clearSelection} disabled={busy}>
               選択解除
@@ -383,7 +414,7 @@ export function MonthlyCsvView() {
               onClick={() => void refreshStatus(selectedDevices.map((device) => device.serialNumber))}
               disabled={statusBusy || busy}
             >
-              {statusBusy ? '確認中…' : '状態を更新'}
+              {statusBusy ? '確認中…' : '選択機器の状態を更新'}
             </button>
             <button
               type="button"
@@ -391,105 +422,125 @@ export function MonthlyCsvView() {
               onClick={() => void refreshRegistered()}
               disabled={statusBusy || busy}
             >
-              機器一覧を更新
+              登録機器一覧を更新
             </button>
           </div>
         </header>
 
-        <div className="space-y-4 px-5 py-4">
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-[280px] flex-1">
-              <label htmlFor="device-pick" className="label">機器名（型番／シリアル番号）</label>
-              <select
-                id="device-pick"
-                className="input px-2"
-                value={pickId}
-                onChange={(event) => setPickId(event.target.value)}
-                disabled={busy || candidates.length === 0}
-              >
-                <option value="">
-                  {candidates.length === 0 ? '追加できる機器がありません' : '機器を選択してください'}
-                </option>
-                {candidates.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {deviceOptionLabel(device)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="button" className="btn-primary h-9 px-4 text-[12.5px]" onClick={addDevice} disabled={busy || !pickId}>
-              対象に追加
-            </button>
-            <span className="pb-1 text-[11.5px] text-ink-mute">選択中 {selectedDevices.length} 台</span>
-          </div>
+        <div className="space-y-5 px-5 py-4">
+          <p className="text-[11.5px] text-ink-mute">
+            選択中 <strong className="text-ink">{selectedDevices.length}</strong> 台 / 取得可能 {selectableDevices.length} 台。
+            機器名の行をクリックすると、その機器のシリアル番号が取得対象に設定されます。
+            親機と、履歴データ取得の対象外機種（RTR500B／RTR-500 シリーズ）は選択できません。
+          </p>
 
-          {selectedDevices.length === 0 && (
+          {grouped.map((group) => (
+            <div key={group.id} className="space-y-2">
+              <div className="flex items-baseline gap-2 border-b border-line pb-1.5">
+                <h3 className="text-[12px] font-bold tracking-tight text-ink">{group.label}</h3>
+                <span className="font-mono text-[10.5px] text-ink-mute">
+                  {group.devices.filter((device) => selectable(device)).length} / {group.devices.length} 台 取得可
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1020px] text-left">
+                  <thead>
+                    <tr className="border-b border-line">
+                      <th className="w-8 py-2" aria-label="選択" />
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機器名</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">型番</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">シリアル番号</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">グループ</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">親機名</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通信状態</th>
+                      <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">取得対応</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.devices.map((device) => {
+                      const status = statusMap[device.serialNumber];
+                      const verdict = judgeHealth(device, status, nowSeconds);
+                      const canSelect = selectable(device);
+                      const isSelected = selected.includes(device.id) && canSelect;
+                      return (
+                        <tr
+                          key={device.id}
+                          className={`border-b border-line/60 last:border-0 align-top ${
+                            isSelected ? 'bg-accent/[0.04]' : device.enabled ? '' : 'bg-paper/50'
+                          }`}
+                        >
+                          <td className="py-2.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`${device.deviceName} を選択`}
+                              checked={isSelected}
+                              disabled={!canSelect || busy}
+                              title={canSelect ? 'この機器を取得対象にする' : unselectableReason(device)}
+                              onChange={() => toggle(device)}
+                            />
+                          </td>
+                          <td className="py-2.5 text-[12.5px]">
+                            <button
+                              type="button"
+                              className="text-left hover:underline disabled:no-underline"
+                              onClick={() => toggle(device)}
+                              disabled={!canSelect || busy}
+                              title={canSelect ? 'クリックでシリアル番号を取得対象に設定' : unselectableReason(device)}
+                            >
+                              {device.deviceName}
+                            </button>
+                            {!device.enabled && <span className="ml-1.5 text-[10.5px] text-ink-mute">（無効）</span>}
+                            {device.note && <p className="text-[10px] leading-snug text-ink-mute">{device.note}</p>}
+                          </td>
+                          <td className="py-2.5 text-[11.5px] text-ink-soft">{device.model}</td>
+                          <td className="py-2.5 font-mono text-[11.5px] text-ink-soft">{device.serialNumber}</td>
+                          <td className="py-2.5 text-[11.5px] text-ink-soft">{device.location || '—'}</td>
+                          <td className="py-2.5 text-[11px] text-ink-soft">{parentLabel(device)}</td>
+                          <td className="py-2.5 font-mono text-[11px] text-ink-soft">
+                            {device.role === 'base' ? '—' : statusTimeLabel(status?.currentAt ?? null)}
+                            {device.role !== 'base' && (
+                              <span className="block text-[10px] text-ink-mute">
+                                記録 {status?.recordSupported === false ? '取得対象外' : statusTimeLabel(status?.recordAt ?? null)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5">
+                            <span
+                              title={verdict.reason}
+                              className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}
+                            >
+                              {HEALTH_LABEL[verdict.health]}
+                            </span>
+                            <p className="mt-0.5 max-w-[240px] text-[10.5px] leading-snug text-ink-mute">{verdict.reason}</p>
+                          </td>
+                          <td className="py-2.5 text-[11px]">
+                            {canSelect ? (
+                              <span className="text-ok">取得可</span>
+                            ) : (
+                              <span className="text-warn" title={unselectableReason(device)}>
+                                {device.role === 'base' ? '親機' : '取得不可'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+
+          {grouped.length === 0 && (
             <p className="rounded border border-dashed border-line px-4 py-8 text-center text-[12.5px] text-ink-mute">
-              まだ機器が選ばれていません。上のプルダウンから選ぶか、「全機器を選択」を押してください。
+              機器がありません。「登録機器一覧を更新」で WebStorage から取得するか、機器管理で追加してください。
             </p>
-          )}
-
-          {selectedDevices.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-left">
-                <thead>
-                  <tr className="border-b border-line">
-                    <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機器名称</th>
-                    <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">シリアル番号</th>
-                    <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機種</th>
-                    <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
-                    <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">更新状況</th>
-                    <th className="py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedDevices.map((device) => {
-                    const status = statusMap[device.serialNumber];
-                    const verdict = judgeHealth(device, status, nowSeconds);
-                    return (
-                      <tr key={device.id} className="border-b border-line/60 last:border-0">
-                        <td className="py-2.5 text-[12.5px]">
-                          {device.deviceName}
-                          <span className="ml-1.5 text-[10.5px] text-ink-mute">{device.location || '—'}</span>
-                        </td>
-                        <td className="py-2.5 font-mono text-[11.5px] text-ink-soft">{device.serialNumber}</td>
-                        <td className="py-2.5 text-[11.5px] text-ink-soft">{device.model}</td>
-                        <td className="py-2.5 font-mono text-[11px] text-ink-soft">
-                          {statusTimeLabel(status?.currentAt ?? null)}
-                          {status?.recordAt ? (
-                            <span className="block text-[10px] text-ink-mute">記録 {statusTimeLabel(status.recordAt)}</span>
-                          ) : null}
-                        </td>
-                        <td className="py-2.5">
-                          <span
-                            title={verdict.reason}
-                            className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}
-                          >
-                            {HEALTH_LABEL[verdict.health]}
-                          </span>
-                          <p className="mt-0.5 max-w-[260px] text-[10.5px] leading-snug text-ink-mute">{verdict.reason}</p>
-                        </td>
-                        <td className="py-2.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            className="btn-ghost h-7 px-2 text-[11.5px]"
-                            onClick={() => setSelected((current) => current.filter((id) => id !== device.id))}
-                            disabled={busy}
-                          >
-                            選択解除
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           )}
 
           <p className="border-t border-line pt-3 text-[10.5px] leading-relaxed text-ink-mute">
             更新状況は「現在値の最終更新」（上段）と「記録データの最終日時」（下段）を別々に表示します。
-            判定は記録間隔が設定されている機器のみ行い、未設定の機器は「不明」として時間差で断定しません。
+            判定は記録間隔が設定されている機器のみ行い、未設定の機器は「状態不明」として時間差で断定しません。
             {checkedAt ? ` 最終確認: ${statusTimeLabel(checkedAt)}` : ' まだ状態を確認していません。'}
           </p>
         </div>
@@ -546,7 +597,7 @@ export function MonthlyCsvView() {
           </header>
           <div className="px-5 py-4">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[880px] text-left">
+              <table className="w-full min-w-[900px] text-left">
                 <thead>
                   <tr className="border-b border-line">
                     <th className="py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機器</th>
@@ -565,7 +616,7 @@ export function MonthlyCsvView() {
                     <tr key={result.deviceId} className="border-b border-line/60 last:border-0 align-top">
                       <td className="py-2.5 text-[12.5px]">
                         {result.deviceName}
-                        <span className="ml-1.5 font-mono text-[10.5px] text-ink-mute">{result.serialNumber}</span>
+                        <span className="ml-1.5 font-mono text-[10.5px] text-ink-mute">{result.model}</span>
                         <p className="font-mono text-[10.5px] text-ink-mute">{result.fileName}</p>
                         {result.message && <p className="mt-1 max-w-[320px] text-[11px] leading-relaxed text-ink-soft">{result.message}</p>}
                       </td>
@@ -612,6 +663,7 @@ export function MonthlyCsvView() {
               理論値は「記録間隔 × 対象期間」から求めた件数です（10分・30日で4,320件、1分・30日で43,200件）。
               「欠測」は記録間隔が設定されている機器のみ算出し、未設定の機器は「算定不可」と表示します。
               APIの件数上限による途中終了（不完全）と、実際の欠測はメッセージで区別しています。
+              取得できるのは機種ごとのチャンネル数までです（{findModel('TR-72wb')?.channels.length ?? 2}ch機種は温度・湿度の2列）。
             </p>
           </div>
         </section>

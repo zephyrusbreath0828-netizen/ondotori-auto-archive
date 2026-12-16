@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DeviceStatusItem, MonthlyDevice } from '../types';
+import type { DeviceStatusItem, MonthlyDevice, ParentLink } from '../types';
 import { api } from '../lib/api';
 import {
   devicesFromJson,
@@ -16,12 +16,22 @@ import {
   validateDevice,
 } from '../lib/deviceStore';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
-import { DEFAULT_MODEL, MODELS, isSupportedModel, modelNote } from '../lib/models';
+import {
+  DEFAULT_MODEL,
+  SERIES,
+  dataNoteOf,
+  defaultChannelsFor,
+  findModel,
+  isDataSupported,
+  modelsBySeries,
+} from '../lib/models';
 import { downloadBlob } from '../lib/zip';
 import { Notice } from '../components/Notice';
 import { SupabaseDevices } from '../components/SupabaseDevices';
 
 const REFRESH_COOLDOWN_MS = 20_000;
+const STATUS_BATCH = 10;
+const STATUS_BATCH_GAP_MS = 1_500;
 
 const INTERVAL_OPTIONS = [1, 2, 5, 10, 15, 30, 60];
 
@@ -31,11 +41,12 @@ interface FormState {
   serialNumber: string;
   model: string;
   location: string;
-  ch1Name: string;
-  ch2Name: string;
+  channelLabels: string[];
+  parents: ParentLink[];
   intervalChoice: string;
   customInterval: string;
   enabled: boolean;
+  note: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -44,11 +55,12 @@ const EMPTY_FORM: FormState = {
   serialNumber: '',
   model: DEFAULT_MODEL,
   location: '',
-  ch1Name: '気温',
-  ch2Name: '水温',
+  channelLabels: defaultChannelsFor(DEFAULT_MODEL).map((channel) => channel.label),
+  parents: [],
   intervalChoice: '',
   customInterval: '10',
   enabled: true,
+  note: '',
 };
 
 export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean }) {
@@ -56,6 +68,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   const [statusMap, setStatusMap] = useState<Record<string, DeviceStatusItem>>({});
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [parentPick, setParentPick] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +83,9 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   }, []);
 
   const editing = form.id !== '';
+  const formModel = findModel(form.model);
+  const formRole = formModel?.role ?? 'logger';
+  const baseDevices = devices.filter((device) => device.role === 'base' && device.serialNumber !== form.serialNumber);
 
   const persist = (next: MonthlyDevice[]) => {
     setDevices(next);
@@ -85,12 +101,38 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       serialNumber: device.serialNumber,
       model: device.model,
       location: device.location,
-      ch1Name: device.ch1Name,
-      ch2Name: device.ch2Name,
+      channelLabels: device.channels.map((channel) => channel.label),
+      parents: device.parents,
       intervalChoice: interval === null ? '' : isPreset ? String(interval) : 'custom',
       customInterval: interval === null ? '10' : String(interval),
       enabled: device.enabled,
+      note: device.note,
     });
+    setParentPick('');
+    setFormError(null);
+  };
+
+  const changeModel = (model: string) => {
+    const spec = findModel(model);
+    setForm({
+      ...form,
+      model,
+      channelLabels: spec ? spec.channels.map((channel) => channel.label) : ['CH1'],
+    });
+  };
+
+  const addParent = () => {
+    const parent = devices.find((device) => device.id === parentPick);
+    if (!parent) return;
+    if (form.parents.some((item) => item.serial === parent.serialNumber)) {
+      setFormError('同じ親機が既に追加されています。');
+      return;
+    }
+    setForm({
+      ...form,
+      parents: [...form.parents, { serial: parent.serialNumber, model: parent.model }],
+    });
+    setParentPick('');
     setFormError(null);
   };
 
@@ -108,10 +150,11 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       deviceName: form.deviceName,
       model: form.model,
       location: form.location,
-      ch1Name: form.ch1Name,
-      ch2Name: form.ch2Name,
+      channelLabels: form.channelLabels,
+      parents: form.parents,
       intervalMinutes,
       enabled: form.enabled,
+      note: form.note,
     };
 
     const problem = validateDevice(input, devices);
@@ -155,7 +198,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       setInfo(
         `WebStorage の登録機器 ${result.devices.length} 台を確認しました。新規 ${merged.added.length} 台を追加${
           merged.added.length > 0 ? `（${merged.added.map((item) => item.serialNumber).join(', ')}）` : ''
-        }。既存の機器名称・CH名称は上書きしていません。`,
+        }。既存の機器名称・CH表示名は上書きしていません。`,
       );
     } catch (caught) {
       setError(
@@ -169,7 +212,8 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   };
 
   const refreshStatus = async (serials: string[]) => {
-    if (serials.length === 0) {
+    const unique = [...new Set(serials)];
+    if (unique.length === 0) {
       setInfo('状態を確認する機器がありません。');
       return;
     }
@@ -180,16 +224,24 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     setBusy(true);
     setError(null);
     try {
-      const result = await api.deviceStatus(serials.slice(0, 10));
       const next: Record<string, DeviceStatusItem> = { ...statusMap };
-      for (const item of result.items) next[item.serial] = item;
-      saveStatusCache(next, result.checkedAt);
+      let latestCheckedAt = checkedAt;
+      for (let index = 0; index < unique.length; index += STATUS_BATCH) {
+        const batch = unique.slice(index, index + STATUS_BATCH);
+        const result = await api.deviceStatus(batch);
+        for (const item of result.items) next[item.serial] = item;
+        latestCheckedAt = result.checkedAt;
+        if (index + STATUS_BATCH < unique.length) {
+          await new Promise((resolve) => setTimeout(resolve, STATUS_BATCH_GAP_MS));
+        }
+      }
+      saveStatusCache(next, latestCheckedAt ?? Math.floor(Date.now() / 1000));
       setStatusMap(next);
-      setCheckedAt(result.checkedAt);
+      setCheckedAt(latestCheckedAt);
       lastRefreshRef.current = Date.now();
-      setInfo(`${serials.length}台の稼働状態を更新しました。`);
+      setInfo(`${unique.length}台の状態を更新しました（${STATUS_BATCH}台ずつに分けて取得）。`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '稼働状態の取得に失敗しました。');
+      setError(caught instanceof Error ? caught.message : '状態の取得に失敗しました。');
     } finally {
       setBusy(false);
     }
@@ -219,12 +271,13 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">機器管理</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
-          WebStorage に登録されている機器を、月次CSV出力の選択候補として管理します。シリアル番号が8文字の識別子です。
+          TR7・RTR500B・RTR-500 シリーズの機器を、月次CSV出力の選択候補として管理します。
+          シリアル番号が8文字の識別子で、同じシリアル番号は1台として扱います（親機の関連付けは複数保持できます）。
         </p>
       </div>
 
       <Notice tone="info" title="保存場所と保存範囲（データベース不使用）">
-        この一覧は<strong>このブラウザの localStorage</strong>（キー <code className="font-mono">ondotori.monthlyDevices.v2</code>
+        この一覧は<strong>このブラウザの localStorage</strong>（キー <code className="font-mono">ondotori.monthlyDevices.v3</code>
         ）にだけ保存されます。サーバー・データベースには保存されず、
         <strong>別のPC・別のブラウザには自動で同期されません</strong>。
         端末を変えるときは「JSON保存」で書き出し、別の端末で「JSON読み込み」してください。
@@ -235,7 +288,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
 
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary h-9 px-3 text-[12.5px]" onClick={() => void refreshRegistered()} disabled={busy}>
-          機器一覧を更新（WebStorage）
+          登録機器一覧を更新（WebStorage）
         </button>
         <button
           type="button"
@@ -267,7 +320,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
         </span>
       </div>
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,392px)_1fr]">
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,400px)_1fr]">
         <section className="card">
           <header className="border-b border-line px-5 py-3.5">
             <div className="flex items-baseline gap-2">
@@ -314,16 +367,18 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
               </p>
             </div>
             <div>
-              <label htmlFor="m-model" className="label">機種</label>
-              <select id="m-model" className="input px-2" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })}>
-                {MODELS.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}{model.supported ? '' : '（未対応）'}
-                  </option>
+              <label htmlFor="m-model" className="label">機種（シリーズ別）</label>
+              <select id="m-model" className="input px-2" value={form.model} onChange={(event) => changeModel(event.target.value)}>
+                {modelsBySeries().map((group) => (
+                  <optgroup key={group.id} label={group.label}>
+                    {group.models.map((model) => (
+                      <option key={model.id} value={model.id}>{model.label}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
-              <p className={`mt-1 text-[10.5px] ${isSupportedModel(form.model) ? 'text-ink-mute' : 'text-warn'}`}>
-                {modelNote(form.model)}
+              <p className={`mt-1 text-[10.5px] leading-relaxed ${isDataSupported(form.model) ? 'text-ink-mute' : 'text-warn'}`}>
+                {dataNoteOf(form.model)}
               </p>
             </div>
             <div>
@@ -337,16 +392,86 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                 maxLength={32}
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+
+            {formRole !== 'base' && (
               <div>
-                <label htmlFor="m-ch1" className="label">CH1名称</label>
-                <input id="m-ch1" className="input font-sans" value={form.ch1Name} onChange={(event) => setForm({ ...form, ch1Name: event.target.value })} maxLength={16} />
+                <span className="label">測定項目の表示名（編集できます）</span>
+                <div className="space-y-2">
+                  {form.channelLabels.map((label, index) => (
+                    <div key={`ch-${index}`} className="flex items-center gap-2">
+                      <span className="w-10 shrink-0 font-mono text-[11px] text-ink-mute">CH{index + 1}</span>
+                      <input
+                        className="input font-sans"
+                        value={label}
+                        maxLength={16}
+                        aria-label={`CH${index + 1}の表示名`}
+                        onChange={(event) => {
+                          const next = [...form.channelLabels];
+                          next[index] = event.target.value;
+                          setForm({ ...form, channelLabels: next });
+                        }}
+                      />
+                      <span className="w-14 shrink-0 text-[11px] text-ink-mute">
+                        {defaultChannelsFor(form.model)[index]?.unit || '—'}
+                      </span>
+                    </div>
+                  ))}
+                  {form.channelLabels.length === 0 && (
+                    <p className="text-[11px] text-ink-mute">この機種のチャンネル情報がありません。</p>
+                  )}
+                </div>
+                <p className="mt-1 text-[10.5px] text-ink-mute">
+                  実際のチャンネル数・単位はAPIの応答に従います。ここでは表示名だけを変更します。
+                </p>
               </div>
+            )}
+
+            {formRole !== 'base' && (
               <div>
-                <label htmlFor="m-ch2" className="label">CH2名称</label>
-                <input id="m-ch2" className="input font-sans" value={form.ch2Name} onChange={(event) => setForm({ ...form, ch2Name: event.target.value })} maxLength={16} />
+                <span className="label">親機との関連付け（複数可）</span>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    className="input flex-1 px-2"
+                    value={parentPick}
+                    onChange={(event) => setParentPick(event.target.value)}
+                    aria-label="親機を選ぶ"
+                  >
+                    <option value="">{baseDevices.length === 0 ? '登録済みの親機がありません' : '親機を選択'}</option>
+                    {baseDevices.map((device) => (
+                      <option key={device.id} value={device.id}>
+                        {device.deviceName}（{device.model}／{device.serialNumber}）
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className="btn-secondary h-9 px-3 text-[12px]" onClick={addParent} disabled={!parentPick}>
+                    追加
+                  </button>
+                </div>
+                {form.parents.length > 0 ? (
+                  <ul className="mt-2 flex flex-wrap gap-1.5">
+                    {form.parents.map((parent) => (
+                      <li key={parent.serial} className="flex items-center gap-1.5 rounded border border-line px-2 py-1 text-[11.5px]">
+                        <span className="font-mono">{parent.serial}</span>
+                        <span className="text-ink-mute">{parent.model || '親機'}</span>
+                        <button
+                          type="button"
+                          className="text-ink-mute hover:text-err"
+                          aria-label={`親機 ${parent.serial} の関連付けを解除`}
+                          onClick={() => setForm({ ...form, parents: form.parents.filter((item) => item.serial !== parent.serial) })}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-[10.5px] text-ink-mute">
+                    未設定です。WebStorage の登録機器一覧を更新すると、APIの親機情報から自動で関連付けます。
+                  </p>
+                )}
               </div>
-            </div>
+            )}
+
             <div>
               <label htmlFor="m-interval" className="label">記録間隔</label>
               <select
@@ -396,82 +521,107 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
           </form>
         </section>
 
-        <section className="card overflow-x-auto">
-          <header className="border-b border-line px-5 py-3.5">
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-[10px] font-bold text-accent">02</span>
-              <h2 className="text-[13px] font-bold tracking-tight text-ink">機器一覧</h2>
-            </div>
-          </header>
-          <table className="w-full min-w-[960px] text-left">
-            <thead>
-              <tr className="border-b border-line bg-paper/60">
-                <th className="px-4 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機器名称</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">シリアル</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機種</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">設置</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">CH1/CH2</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">間隔</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
-                <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">更新状況</th>
-                <th className="px-4 py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devices.map((device) => {
-                const status = statusMap[device.serialNumber];
-                const verdict = judgeHealth(device, status, nowSeconds);
-                return (
-                  <tr key={device.id} className={`border-b border-line/60 last:border-0 align-top ${device.enabled ? '' : 'bg-paper/40'}`}>
-                    <td className="px-4 py-2.5 text-[12.5px]">
-                      {device.deviceName}
-                      {!device.enabled && <span className="ml-2 text-[10.5px] text-ink-mute">（無効）</span>}
-                      {device.lastSyncAt && (
-                        <p className="text-[10px] text-ink-mute">一覧同期 {statusTimeLabel(Date.parse(device.lastSyncAt) / 1000)}</p>
-                      )}
-                    </td>
-                    <td className="num px-3 py-2.5 font-mono text-[11.5px] text-ink-soft">{device.serialNumber}</td>
-                    <td className={`px-3 py-2.5 text-[11.5px] ${isSupportedModel(device.model) ? 'text-ink-soft' : 'text-warn'}`}>
-                      {device.model}
-                      {!isSupportedModel(device.model) && <p className="text-[10px]">取得対象外</p>}
-                    </td>
-                    <td className="px-3 py-2.5 text-[11.5px] text-ink-soft">{device.location || '—'}</td>
-                    <td className="px-3 py-2.5 text-[11.5px] text-ink-soft">{device.ch1Name} / {device.ch2Name}</td>
-                    <td className="num px-3 py-2.5 text-[11.5px] text-ink-soft">{device.intervalMinutes === null ? '未設定' : `${device.intervalMinutes}分`}</td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-ink-soft">
-                      {statusTimeLabel(status?.currentAt ?? null)}
-                      {status?.recordAt ? <span className="block text-[10px] text-ink-mute">記録 {statusTimeLabel(status.recordAt)}</span> : null}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span title={verdict.reason} className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}>
-                        {HEALTH_LABEL[verdict.health]}
-                      </span>
-                      <p className="mt-0.5 max-w-[220px] text-[10px] leading-snug text-ink-mute">{verdict.reason}</p>
-                    </td>
-                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => beginEdit(device)} disabled={busy}>
-                        編集
-                      </button>
-                      <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => toggle(device)} disabled={busy}>
-                        {device.enabled ? '無効化' : '有効化'}
-                      </button>
-                      <button type="button" className="btn-ghost h-7 px-2 text-[11.5px] text-err" onClick={() => remove(device)} disabled={busy}>
-                        削除
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {devices.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="px-5 py-10 text-center text-[12.5px] text-ink-mute">
-                    まだ機器がありません。左のフォームから追加するか、「機器一覧を更新」で WebStorage から取得してください。
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </section>
+        <div className="space-y-4">
+          {SERIES.map((series) => {
+            const rows = devices.filter((device) => device.series === series.id);
+            if (rows.length === 0) return null;
+            return (
+              <section key={series.id} className="card overflow-x-auto">
+                <header className="border-b border-line px-5 py-3">
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-mono text-[10px] font-bold text-accent">02</span>
+                    <h2 className="text-[13px] font-bold tracking-tight text-ink">{series.label}</h2>
+                    <span className="font-mono text-[10.5px] text-ink-mute">{rows.length} 台</span>
+                  </div>
+                </header>
+                <table className="w-full min-w-[980px] text-left">
+                  <thead>
+                    <tr className="border-b border-line bg-paper/60">
+                      <th className="px-4 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">機器名称</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">シリアル</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">型番</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">グループ</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">親機</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">測定項目</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">間隔</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通信状態</th>
+                      <th className="px-4 py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((device) => {
+                      const status = statusMap[device.serialNumber];
+                      const verdict = judgeHealth(device, status, nowSeconds);
+                      return (
+                        <tr key={device.id} className={`border-b border-line/60 last:border-0 align-top ${device.enabled ? '' : 'bg-paper/40'}`}>
+                          <td className="px-4 py-2.5 text-[12.5px]">
+                            {device.deviceName}
+                            {!device.enabled && <span className="ml-2 text-[10.5px] text-ink-mute">（無効）</span>}
+                            {device.note && <p className="text-[10px] leading-snug text-ink-mute">{device.note}</p>}
+                            {device.lastSyncAt && (
+                              <p className="text-[10px] text-ink-mute">一覧同期 {statusTimeLabel(Date.parse(device.lastSyncAt) / 1000)}</p>
+                            )}
+                          </td>
+                          <td className="num px-3 py-2.5 font-mono text-[11.5px] text-ink-soft">{device.serialNumber}</td>
+                          <td className={`px-3 py-2.5 text-[11.5px] ${isDataSupported(device.model) ? 'text-ink-soft' : 'text-warn'}`}>
+                            {device.model}
+                            {!isDataSupported(device.model) && (
+                              <p className="text-[10px]">{device.role === 'base' ? '親機' : '取得対象外'}</p>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-[11.5px] text-ink-soft">{device.location || '—'}</td>
+                          <td className="px-3 py-2.5 font-mono text-[10.5px] text-ink-soft">
+                            {device.parents.length === 0 ? '—' : device.parents.map((parent) => parent.serial).join(' / ')}
+                          </td>
+                          <td className="px-3 py-2.5 text-[11px] text-ink-soft">
+                            {device.role === 'base'
+                              ? '—'
+                              : device.channels.map((channel) => channel.label).join(' / ') || '—'}
+                          </td>
+                          <td className="num px-3 py-2.5 text-[11.5px] text-ink-soft">
+                            {device.intervalMinutes === null ? '未設定' : `${device.intervalMinutes}分`}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-[11px] text-ink-soft">
+                            {device.role === 'base' ? '—' : statusTimeLabel(status?.currentAt ?? null)}
+                            {device.role !== 'base' ? (
+                              <span className="block text-[10px] text-ink-mute">
+                                記録 {status?.recordSupported === false ? '取得対象外' : statusTimeLabel(status?.recordAt ?? null)}
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span title={verdict.reason} className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}>
+                              {HEALTH_LABEL[verdict.health]}
+                            </span>
+                            <p className="mt-0.5 max-w-[220px] text-[10px] leading-snug text-ink-mute">{verdict.reason}</p>
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => beginEdit(device)} disabled={busy}>
+                              編集
+                            </button>
+                            <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => toggle(device)} disabled={busy}>
+                              {device.enabled ? '無効化' : '有効化'}
+                            </button>
+                            <button type="button" className="btn-ghost h-7 px-2 text-[11.5px] text-err" onClick={() => remove(device)} disabled={busy}>
+                              削除
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </section>
+            );
+          })}
+
+          {devices.length === 0 && (
+            <section className="card px-5 py-10 text-center text-[12.5px] text-ink-mute">
+              まだ機器がありません。左のフォームから追加するか、「登録機器一覧を更新」で WebStorage から取得してください。
+            </section>
+          )}
+        </div>
       </div>
 
       <SupabaseDevices enabled={supabaseReady} />

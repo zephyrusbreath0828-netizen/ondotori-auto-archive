@@ -10,23 +10,26 @@ import { readCredentials, wsRequest, WebStorageError } from '../lib/webstorage.j
  * 7日以内の期間を1リクエストで受け取り、T&D API の件数上限（65535）に
  * 達した場合は返却された最古の時刻より前を追加取得して連結する。
  * 「上限による途中終了」は complete=false で明示し、欠測と区別できるようにする。
+ *
+ * v1.1.1: 2ch固定（ch1/ch2）をやめ、存在する ch1..ch8 を配列 values に変換する。
+ * 公式仕様の応答は ch1/ch2 までだが、機種追加時に増えても壊れないようにする。
  */
 
 const MAX_NUMBER = 65535;
 const MAX_PAGES = 6;
 const PAGE_DELAY_MS = 3200;
+const MAX_CHANNELS = 8;
 
 interface DataResponse {
   serial?: string;
   model?: string;
   name?: string;
-  data?: Array<{ unixtime?: string; 'data-id'?: string; ch1?: string; ch2?: string }>;
+  data?: Array<Record<string, string | undefined>>;
 }
 
 interface Point {
   t: number;
-  ch1: string | null;
-  ch2: string | null;
+  values: Array<string | null>;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -36,6 +39,16 @@ const toText = (value: string | undefined): string | null => {
   const text = String(value).trim();
   return text === '' ? null : text;
 };
+
+/** {"ch1":"23.5","ch2":"60"} → ["23.5","60"]（存在しないチャンネルは null） */
+function toValues(row: Record<string, string | undefined>): Array<string | null> {
+  const values: Array<string | null> = [];
+  for (let index = 1; index <= MAX_CHANNELS; index += 1) {
+    values.push(toText(row[`ch${index}`]));
+  }
+  while (values.length > 0 && values[values.length - 1] === null) values.pop();
+  return values;
+}
 
 export async function fetchMonthlyChunk(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!requireSession(req, res)) return;
@@ -85,13 +98,12 @@ export async function fetchMonthlyChunk(req: VercelRequest, res: VercelResponse)
         const t = Number(row.unixtime);
         if (!Number.isFinite(t)) continue;
         if (oldest === null || t < oldest) oldest = t;
-        collected.set(t, { t, ch1: toText(row.ch1), ch2: toText(row.ch2) });
+        collected.set(t, { t, values: toValues(row) });
       }
 
       if (rows.length < MAX_NUMBER) break;
       if (oldest === null || oldest <= from) break;
 
-      // 返却は新しい順。最古の1秒前より前を次の1ページとして取得する。
       cursorTo = oldest;
       if (pages >= MAX_PAGES) {
         complete = false;

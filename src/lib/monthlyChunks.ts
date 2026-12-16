@@ -5,7 +5,8 @@
  * - 境界の取りこぼしを防ぐため前後1時間を重複して取得する
  * - 重複除去 → 時系列ソート → 対象月フィルタ → 欠測検出
  * - 理論件数（記録間隔から算出）と実件数を比較する
- * - v1.1.1: 記録間隔が未設定（null）の場合は、欠測を算定しない（時間差だけで断定しない）
+ * - 記録間隔が未設定（null）の場合は、欠測を算定しない
+ * - v1.1.1: 2ch固定をやめ、機種ごとのチャンネル配列（values）で扱う
  *
  * DOM に依存しないため、そのまま Node でテストできる。
  */
@@ -22,9 +23,13 @@ export const JST_OFFSET_SECONDS = 9 * 3600;
 export interface MonthlyPoint {
   /** UNIX秒 */
   t: number;
-  /** 生の測定値（"23.5" など）。エラー値 E0〜E3 は null に正規化する */
-  ch1: string | null;
-  ch2: string | null;
+  /** チャンネル順の生の測定値（"23.5" など）。エラー値 E0〜E3 は null に正規化する */
+  values: Array<string | null>;
+}
+
+export interface ChannelHeader {
+  label: string;
+  unit: string;
 }
 
 export interface ChunkPlan {
@@ -52,7 +57,7 @@ export interface MergeOutcome {
   gaps: Gap[];
   /** 欠測時点数の合計 */
   missing: number;
-  /** E0〜E3（機器エラー値）だった件数 */
+  /** E0〜E3（機器エラー値）だったセル数 */
   errorValues: number;
   /** false = 記録間隔が未設定のため欠測を算定していない */
   intervalKnown: boolean;
@@ -62,7 +67,6 @@ const pad = (value: number): string => String(value).padStart(2, '0');
 
 /**
  * JST の月初 00:00 〜 翌月初 00:00 を UNIX 秒で返す（[start, end) の半開区間）。
- * 月末日・うるう年・タイムゾーンは Date.UTC と固定オフセットで処理する。
  */
 export function monthRangeJst(year: number, month: number): { start: number; end: number } {
   const startMs = Date.UTC(year, month - 1, 1) - JST_OFFSET_SECONDS * 1000;
@@ -111,10 +115,9 @@ function normaliseValue(value: string | null | undefined): { value: string | nul
  * 重複判定は「シリアル番号 + 観測日時」に相当する (シリアルは呼び出し側で固定) t を用いる。
  *
  * intervalSeconds が null の場合は欠測を算定しない（0件ではなく「算定不能」）。
- * 算定していないことは MergeOutcome.intervalKnown=false で判別できる。
  */
 export function mergeMonthlyPoints(
-  input: Array<Pick<MonthlyPoint, 't' | 'ch1' | 'ch2'>>,
+  input: Array<Pick<MonthlyPoint, 't' | 'values'>>,
   start: number,
   end: number,
   intervalSeconds: number | null,
@@ -130,20 +133,25 @@ export function mergeMonthlyPoints(
       outOfRange += 1;
       continue;
     }
-    const ch1 = normaliseValue(raw.ch1);
-    const ch2 = normaliseValue(raw.ch2);
-    if (ch1.error) errorValues += 1;
-    if (ch2.error) errorValues += 1;
+    const cells = Array.isArray(raw.values) ? raw.values : [];
+    const values = cells.map((cell) => {
+      const normalised = normaliseValue(cell);
+      if (normalised.error) errorValues += 1;
+      return normalised.value;
+    });
 
     const existing = seen.get(t);
     if (existing) {
       duplicates += 1;
-      // 期間の重複取得で先に欠損していた場合は、実値で補完する
-      if (existing.ch1 === null && ch1.value !== null) existing.ch1 = ch1.value;
-      if (existing.ch2 === null && ch2.value !== null) existing.ch2 = ch2.value;
+      const length = Math.max(existing.values.length, values.length);
+      const merged: Array<string | null> = [];
+      for (let index = 0; index < length; index += 1) {
+        merged.push(existing.values[index] ?? values[index] ?? null);
+      }
+      existing.values = merged;
       continue;
     }
-    seen.set(t, { t, ch1: ch1.value, ch2: ch2.value });
+    seen.set(t, { t, values });
   }
 
   const points = [...seen.values()].sort((a, b) => a.t - b.t);
@@ -179,25 +187,30 @@ export function formatJst(unix: number | null | undefined): string {
   )}:${pad(date.getUTCMinutes())}`;
 }
 
+export interface CsvDeviceMeta {
+  serialNumber: string;
+  deviceName: string;
+  model: string;
+  channels: ChannelHeader[];
+}
+
 /**
- * 列: 観測日時 / シリアル番号 / 機器名称 / CH1名称 / CH2名称（UTF-8 BOM + CRLF）
- * v1.1.1: CH名称（気温・水温など）を列名に反映する。
+ * 列: 観測日時 / 機器名 / シリアル番号 / 型番 / 各チャンネル（表示名と単位）
+ * UTF-8 BOM + CRLF。チャンネル数は機種に応じて増減する。
  */
-export function buildDeviceCsv(
-  serialNumber: string,
-  deviceName: string,
-  points: MonthlyPoint[],
-  ch1Label: string = 'CH1',
-  ch2Label: string = 'CH2',
-): string {
-  const header = ['観測日時', 'シリアル番号', '機器名称', `CH1（${ch1Label}）`, `CH2（${ch2Label}）`];
+export function buildDeviceCsv(meta: CsvDeviceMeta, points: MonthlyPoint[]): string {
+  const channelHeaders = meta.channels.map((channel, index) => {
+    const unit = channel.unit ? ` (${channel.unit})` : '';
+    return `CH${index + 1} ${channel.label || `CH${index + 1}`}${unit}`;
+  });
+  const header = ['観測日時', '機器名', 'シリアル番号', '型番', ...channelHeaders];
   const lines = [header.map(csvCell).join(',')];
   for (const point of points) {
-    lines.push(
-      [formatJst(point.t), serialNumber, deviceName, point.ch1 ?? '', point.ch2 ?? '']
-        .map(csvCell)
-        .join(','),
-    );
+    const cells: string[] = [formatJst(point.t), meta.deviceName, meta.serialNumber, meta.model];
+    for (let index = 0; index < meta.channels.length; index += 1) {
+      cells.push(point.values[index] ?? '');
+    }
+    lines.push(cells.map(csvCell).join(','));
   }
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }

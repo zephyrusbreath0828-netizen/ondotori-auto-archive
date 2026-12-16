@@ -1,5 +1,7 @@
 /** 画面とAPIで共有する型定義 */
 
+import type { DeviceRole, SeriesId } from './lib/models';
+
 export interface EnvStatus {
   apiKey: boolean;
   loginId: boolean;
@@ -219,16 +221,35 @@ export interface RowsPage {
 
 /* ===== v1.1.0: 月次CSV出力（データベース不使用） ===== */
 
+/** 表示名を編集できる測定チャンネル（番号・単位はAPI応答に従う） */
+export interface DeviceChannelName {
+  key: string;
+  label: string;
+  unit: string;
+}
+
+/** 子機と親機の関連付け（同じ子機に複数の親機を保持できる） */
+export interface ParentLink {
+  serial: string;
+  model: string;
+}
+
 export interface MonthlyDevice {
   id: string;
   serialNumber: string;
   deviceName: string;
-  /** 機種（v1.1.1 で追加。取得対象は TR-71wb のみ） */
+  /** 型番（API の model 表記） */
   model: string;
+  /** 分類（機種カタログから決まる。保存値は信用しない） */
+  series: SeriesId;
+  /** base = 親機（計測チャンネルなし） */
+  role: DeviceRole;
   /** 設置グループ（WebStorage のグループ名に相当） */
   location: string;
-  ch1Name: string;
-  ch2Name: string;
+  /** 親機との関連付け（複数可。移設・親機変更に対応） */
+  parents: ParentLink[];
+  /** 測定チャンネル（既定は機種、API応答があればそれに合わせる） */
+  channels: DeviceChannelName[];
   /** 記録間隔（分）。null = 未設定（欠測件数を確定値として扱わない） */
   intervalMinutes: number | null;
   enabled: boolean;
@@ -237,6 +258,8 @@ export interface MonthlyDevice {
   /** 最後に WebStorage の機器一覧へ反映した日時（未確認は null） */
   lastSyncAt: string | null;
   updatedAt: string;
+  /** 補足（別名・注意事項） */
+  note: string;
 }
 
 /* ===== v1.1.1: WebStorage 登録機器と稼働状態 ===== */
@@ -251,6 +274,8 @@ export interface RegisteredDevice {
   battery: string | null;
   rssi: string | null;
   channels: Array<{ num: string; name: string; unit: string }>;
+  /** 親機情報（API の baseunit）。同じ子機が複数の親機配下にある場合は複数 */
+  parents: ParentLink[];
 }
 
 export interface RegisteredDevicesResponse {
@@ -275,8 +300,10 @@ export interface DeviceStatusItem {
   /** 直近データの間隔から推定した記録間隔（秒） */
   estimatedIntervalSeconds: number | null;
   battery: string | null;
-  lastCh1: string | null;
-  lastCh2: string | null;
+  /** 直近データの最後の測定値（チャンネル順。E0〜E3 は通信エラー扱い） */
+  lastValues: Array<string | null>;
+  /** false = この機種は履歴データ（/devices/data）の対象外 */
+  recordSupported: boolean;
   /** 個別の取得失敗理由（取得できた場合は null） */
   error: string | null;
 }
@@ -286,13 +313,13 @@ export interface DeviceStatusResponse {
   items: DeviceStatusItem[];
 }
 
-export type DeviceHealth = 'normal' | 'attention' | 'stopped' | 'unknown';
+export type DeviceHealth = 'normal' | 'delayed' | 'error' | 'stopped' | 'unknown';
 
 export interface MonthlyPointDto {
   /** UNIX秒 */
   t: number;
-  ch1: string | null;
-  ch2: string | null;
+  /** チャンネル順の測定値（APIの ch1..chN を配列化。E0〜E3 は null） */
+  values: Array<string | null>;
 }
 
 export interface MonthlyChunkResponse {
@@ -315,6 +342,7 @@ export interface DeviceMonthResult {
   deviceId: string;
   serialNumber: string;
   deviceName: string;
+  model: string;
   year: number;
   month: number;
   status: MonthlyStatus;

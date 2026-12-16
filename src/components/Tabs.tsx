@@ -1,7 +1,8 @@
-export type TabKey = 'home' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history';
+export type TabKey = 'home' | 'diagnosis' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history';
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'home', label: 'ホーム' },
+  { key: 'diagnosis', label: '診断' },
   { key: 'csv', label: '月次CSV出力' },
   { key: 'monthly', label: '月次データ取得' },
   { key: 'archive', label: '月次アーカイブ' },

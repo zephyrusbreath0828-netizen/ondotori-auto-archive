@@ -25,7 +25,7 @@ import { TimeSeriesChart } from '../components/TimeSeriesChart';
 import { Notice } from '../components/Notice';
 
 /**
- * v1.1.2 ホーム画面
+ * v1.1.3 ホーム画面
  *
  * ① シリーズ選択 → ② デバイス選択 → ③ 接続確認・データ表示
  * → ④ 接続状態 → ⑤ 最新観測データ → ⑥ グラフ → ⑦ 一覧
@@ -376,7 +376,7 @@ export function HomeView({
               シリーズと機器を選び、「接続確認・データ表示」で API 接続と観測データの取得をまとめて実行します。
             </p>
           </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.2</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.3</span>
         </div>
       </section>
 
@@ -669,6 +669,9 @@ export function HomeView({
                 </button>
                 <button type="button" className="btn-ghost h-9 px-3 text-[12px]" onClick={() => onNavigate('test')}>
                   詳細診断（接続テスト）
+                </button>
+                <button type="button" className="btn-ghost h-9 px-3 text-[12px]" onClick={() => onNavigate('diagnosis')}>
+                  全機器の診断へ
                 </button>
               </div>
             </div>

@@ -8,6 +8,7 @@ import { Tabs, type TabKey } from './components/Tabs';
 import { ArchiveView } from './views/ArchiveView';
 import { ConnectionTestView } from './views/ConnectionTestView';
 import { DevicesView } from './views/DevicesView';
+import { DiagnosisView } from './views/DiagnosisView';
 import { HistoryView } from './views/HistoryView';
 import { HomeView } from './views/HomeView';
 import { MonthlyCsvView } from './views/MonthlyCsvView';
@@ -99,7 +100,7 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.2</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.3</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -132,7 +133,7 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.2 では必須ではありません）" meta={setup.supabaseMissing}>
+            <Notice tone="info" title="Supabase 未設定（v1.1.3 では必須ではありません）" meta={setup.supabaseMissing}>
               「ホーム（接続確認・観測データ）」「月次CSV出力」「機器管理」は Supabase なしで動作します。Vercel の Cron による
               自動取得と「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
@@ -151,6 +152,7 @@ export default function App() {
             }}
           />
         )}
+        {tab === 'diagnosis' && <DiagnosisView />}
         {tab === 'csv' && (
           <MonthlyCsvView initialSerial={csvSerial} onInitialConsumed={() => setCsvSerial(null)} />
         )}
@@ -161,7 +163,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.2）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.3）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

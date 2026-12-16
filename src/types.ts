@@ -338,6 +338,42 @@ export interface MonthlyChunkResponse {
 
 export type MonthlyStatus = 'ok' | 'partial' | 'failed';
 
+/* ===== v1.1.3: 手動診断 ===== */
+
+/** API接続状態（成功／失敗／未確認） */
+export type DiagnosisApiState = 'ok' | 'fail' | 'unknown';
+
+/** 観測データ取得可否 */
+export type DiagnosisDataState = 'ok' | 'past' | 'none' | 'fail' | 'unsupported' | 'unknown';
+
+/** 診断時にAPIから取得した内容（機密情報は含まない） */
+export interface DiagnosisDetail {
+  found: boolean;
+  currentAt: number | null;
+  recordAt: number | null;
+  recordCount: number | null;
+  battery: string | null;
+  intervalSeconds: number | null;
+  intervalBasis: 'setting' | 'estimated' | 'none';
+  lastValues: Array<string | null>;
+  recordSupported: boolean;
+}
+
+/** 1台分の診断結果（localStorage に保存する前回診断結果） */
+export interface DiagnosisRecord {
+  serial: string;
+  /** 最終診断日時（UNIX秒） */
+  lastDiagnosedAt: number;
+  api: DiagnosisApiState;
+  health: DeviceHealth;
+  data: DiagnosisDataState;
+  errorKind: string | null;
+  errorMessage: string | null;
+  healthReason: string;
+  dataMessage: string;
+  detail: DiagnosisDetail | null;
+}
+
 export interface DeviceMonthResult {
   deviceId: string;
   serialNumber: string;

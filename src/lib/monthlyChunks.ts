@@ -1,10 +1,11 @@
 /**
- * v1.1.0 月次取得の純粋ロジック（ブラウザ側）
+ * v1.1.0 / v1.1.1 月次取得の純粋ロジック（ブラウザ側）
  *
  * - 1か月を「7日以下」の期間に分割する
  * - 境界の取りこぼしを防ぐため前後1時間を重複して取得する
  * - 重複除去 → 時系列ソート → 対象月フィルタ → 欠測検出
  * - 理論件数（記録間隔から算出）と実件数を比較する
+ * - v1.1.1: 記録間隔が未設定（null）の場合は、欠測を算定しない（時間差だけで断定しない）
  *
  * DOM に依存しないため、そのまま Node でテストできる。
  */
@@ -53,6 +54,8 @@ export interface MergeOutcome {
   missing: number;
   /** E0〜E3（機器エラー値）だった件数 */
   errorValues: number;
+  /** false = 記録間隔が未設定のため欠測を算定していない */
+  intervalKnown: boolean;
 }
 
 const pad = (value: number): string => String(value).padStart(2, '0');
@@ -106,12 +109,15 @@ function normaliseValue(value: string | null | undefined): { value: string | nul
 /**
  * 期間ごとに取得した生データを1つに統合する。
  * 重複判定は「シリアル番号 + 観測日時」に相当する (シリアルは呼び出し側で固定) t を用いる。
+ *
+ * intervalSeconds が null の場合は欠測を算定しない（0件ではなく「算定不能」）。
+ * 算定していないことは MergeOutcome.intervalKnown=false で判別できる。
  */
 export function mergeMonthlyPoints(
   input: Array<Pick<MonthlyPoint, 't' | 'ch1' | 'ch2'>>,
   start: number,
   end: number,
-  intervalSeconds: number,
+  intervalSeconds: number | null,
 ): MergeOutcome {
   const seen = new Map<number, MonthlyPoint>();
   let outOfRange = 0;
@@ -141,20 +147,23 @@ export function mergeMonthlyPoints(
   }
 
   const points = [...seen.values()].sort((a, b) => a.t - b.t);
-  const step = intervalSeconds > 0 ? intervalSeconds : 60;
+  const intervalKnown = typeof intervalSeconds === 'number' && intervalSeconds > 0;
   const gaps: Gap[] = [];
   let missing = 0;
 
-  for (let index = 1; index < points.length; index += 1) {
-    const diff = points[index].t - points[index - 1].t;
-    if (diff > step * 1.5) {
-      const count = Math.max(1, Math.round(diff / step) - 1);
-      gaps.push({ from: points[index - 1].t + step, to: points[index].t - step, missing: count });
-      missing += count;
+  if (intervalKnown) {
+    const step = intervalSeconds as number;
+    for (let index = 1; index < points.length; index += 1) {
+      const diff = points[index].t - points[index - 1].t;
+      if (diff > step * 1.5) {
+        const count = Math.max(1, Math.round(diff / step) - 1);
+        gaps.push({ from: points[index - 1].t + step, to: points[index].t - step, missing: count });
+        missing += count;
+      }
     }
   }
 
-  return { points, outOfRange, duplicates, gaps, missing, errorValues };
+  return { points, outOfRange, duplicates, gaps, missing, errorValues, intervalKnown };
 }
 
 function csvCell(value: string): string {
@@ -170,9 +179,18 @@ export function formatJst(unix: number | null | undefined): string {
   )}:${pad(date.getUTCMinutes())}`;
 }
 
-/** 列: 観測日時 / シリアル番号 / 機器名称 / CH1温度 / CH2温度（UTF-8 BOM + CRLF） */
-export function buildDeviceCsv(serialNumber: string, deviceName: string, points: MonthlyPoint[]): string {
-  const header = ['観測日時', 'シリアル番号', '機器名称', 'CH1温度', 'CH2温度'];
+/**
+ * 列: 観測日時 / シリアル番号 / 機器名称 / CH1名称 / CH2名称（UTF-8 BOM + CRLF）
+ * v1.1.1: CH名称（気温・水温など）を列名に反映する。
+ */
+export function buildDeviceCsv(
+  serialNumber: string,
+  deviceName: string,
+  points: MonthlyPoint[],
+  ch1Label: string = 'CH1',
+  ch2Label: string = 'CH2',
+): string {
+  const header = ['観測日時', 'シリアル番号', '機器名称', `CH1（${ch1Label}）`, `CH2（${ch2Label}）`];
   const lines = [header.map(csvCell).join(',')];
   for (const point of points) {
     lines.push(

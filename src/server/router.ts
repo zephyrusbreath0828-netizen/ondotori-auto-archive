@@ -12,10 +12,11 @@ import {
 } from './routes/archive.js';
 import { cronMonthly, cronResume } from './routes/cron.js';
 import { fetchMonthlyChunk } from './routes/monthly.js';
+import { fetchDeviceStatus, listRegisteredDevices } from './routes/monthlyDevices.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
- * Serverless Function は 1 個（api/[...path].ts）だけで済む。
+ * Serverless Function は 1 個（api/index.ts）だけで済む。
  */
 
 type Handler = (req: VercelRequest, res: VercelResponse) => Promise<void> | void;
@@ -89,6 +90,9 @@ const ROUTES: Record<string, Route> = {
 
   // v1.1.0: 月次CSV出力（7日以内の区間を1回で取得）
   '/monthly/chunk': { methods: ['POST'], run: fetchMonthlyChunk },
+  // v1.1.1: WebStorage 登録機器の一覧と稼働状態
+  '/monthly/registered': { methods: ['GET'], run: listRegisteredDevices },
+  '/monthly/status': { methods: ['POST'], run: fetchDeviceStatus },
 };
 
 function sessionRouter(req: VercelRequest, res: VercelResponse): Promise<void> | void {
@@ -134,7 +138,7 @@ export async function handleApiRequest(req: VercelRequest, res: VercelResponse):
     fail(res, 404, {
       kind: 'validation',
       message: 'APIのパスが見つかりません。',
-      hint: '利用できるパスは /api/session, /api/devices, /api/observations, /api/test-connection, /api/archive, /api/cron/monthly, /api/cron/resume です。',
+      hint: '利用できるパスは /api/session, /api/devices, /api/observations, /api/test-connection, /api/archive, /api/monthly/chunk, /api/monthly/registered, /api/monthly/status, /api/cron/monthly, /api/cron/resume です。',
     });
     return;
   }

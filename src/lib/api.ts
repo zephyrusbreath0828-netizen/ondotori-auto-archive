@@ -63,11 +63,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 import type {
   DashboardSummary,
+  DeviceStatusResponse,
   DeviceView,
   JobSummary,
   MonthRow,
   MonthlyChunkResponse,
   ObservationResult,
+  RegisteredDevicesResponse,
   RowsPage,
   SessionInfo,
   TestResult,
@@ -125,6 +127,11 @@ export const api = {
   /* ===== v1.1.0 ===== */
   monthlyChunk: (input: { serial: string; from: number; to: number }) =>
     request<MonthlyChunkResponse>('/api/monthly/chunk', { method: 'POST', body: JSON.stringify(input) }),
+
+  /* ===== v1.1.1: WebStorage 登録機器・稼働状態 ===== */
+  registeredDevices: () => request<RegisteredDevicesResponse>('/api/monthly/registered'),
+  deviceStatus: (serials: string[]) =>
+    request<DeviceStatusResponse>('/api/monthly/status', { method: 'POST', body: JSON.stringify({ serials }) }),
 
   rows: (input: { year: number; month: number; deviceId: string; offset?: number; limit?: number }) =>
     request<RowsPage>(

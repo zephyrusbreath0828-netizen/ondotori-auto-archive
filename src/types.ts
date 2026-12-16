@@ -223,14 +223,70 @@ export interface MonthlyDevice {
   id: string;
   serialNumber: string;
   deviceName: string;
+  /** 機種（v1.1.1 で追加。取得対象は TR-71wb のみ） */
+  model: string;
+  /** 設置グループ（WebStorage のグループ名に相当） */
   location: string;
   ch1Name: string;
   ch2Name: string;
-  /** 記録間隔（分）。1分・30日なら理論値 43,200 件 */
-  intervalMinutes: number;
+  /** 記録間隔（分）。null = 未設定（欠測件数を確定値として扱わない） */
+  intervalMinutes: number | null;
   enabled: boolean;
+  /** 登録元: 初期候補 / 手動追加 / WebStorage から取得 */
+  source: 'initial' | 'manual' | 'api';
+  /** 最後に WebStorage の機器一覧へ反映した日時（未確認は null） */
+  lastSyncAt: string | null;
   updatedAt: string;
 }
+
+/* ===== v1.1.1: WebStorage 登録機器と稼働状態 ===== */
+
+export interface RegisteredDevice {
+  serial: string;
+  model: string;
+  name: string;
+  groupName: string;
+  /** 現在値の最終測定時刻（UNIX秒） */
+  unixtime: number | null;
+  battery: string | null;
+  rssi: string | null;
+  channels: Array<{ num: string; name: string; unit: string }>;
+}
+
+export interface RegisteredDevicesResponse {
+  devices: RegisteredDevice[];
+  fetchedAt: number;
+  total: number;
+}
+
+export interface DeviceStatusItem {
+  serial: string;
+  /** WebStorage に登録が見つかったか */
+  found: boolean;
+  apiModel: string | null;
+  apiName: string | null;
+  groupName: string | null;
+  /** 現在値の最終測定時刻（UNIX秒） */
+  currentAt: number | null;
+  /** 記録データの最終日時（UNIX秒） */
+  recordAt: number | null;
+  /** 直近データの件数（最大300件） */
+  recordCount: number | null;
+  /** 直近データの間隔から推定した記録間隔（秒） */
+  estimatedIntervalSeconds: number | null;
+  battery: string | null;
+  lastCh1: string | null;
+  lastCh2: string | null;
+  /** 個別の取得失敗理由（取得できた場合は null） */
+  error: string | null;
+}
+
+export interface DeviceStatusResponse {
+  checkedAt: number;
+  items: DeviceStatusItem[];
+}
+
+export type DeviceHealth = 'normal' | 'attention' | 'stopped' | 'unknown';
 
 export interface MonthlyPointDto {
   /** UNIX秒 */
@@ -267,9 +323,12 @@ export interface DeviceMonthResult {
   truncatedChunks: number;
   records: number;
   duplicates: number;
-  missing: number;
-  theoretical: number;
-  gapCount: number;
+  /** null = 記録間隔が未設定のため欠測を算定していない */
+  missing: number | null;
+  /** null = 記録間隔が未設定 */
+  theoretical: number | null;
+  /** null = 記録間隔が未設定 */
+  gapCount: number | null;
   errorValues: number;
   firstAt: number | null;
   lastAt: number | null;

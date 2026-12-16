@@ -96,7 +96,7 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.0</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.1</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -129,10 +129,10 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.0 では不要です）" meta={setup.supabaseMissing}>
-              「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と「月次アーカイブ」を使う場合のみ、
+            <Notice tone="info" title="Supabase 未設定（v1.1.1 では必須ではありません）" meta={setup.supabaseMissing}>
+              「月次CSV出力」と「機器管理」は Supabase なしで動作します。Vercel の Cron による自動取得と「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
-              を登録してください。v1.1.0 では本番用 Cron を無効にしています。
+              を登録してください。本番用 Cron は無効にしています。
             </Notice>
           </div>
         )}
@@ -141,12 +141,12 @@ export default function App() {
         {tab === 'csv' && <MonthlyCsvView />}
         {tab === 'monthly' && <MonthlyView onNavigate={setTab} />}
         {tab === 'archive' && <ArchiveView />}
-        {tab === 'devices' && <DevicesView />}
+        {tab === 'devices' && <DevicesView supabaseReady={Boolean(setup?.supabase)} />}
         {tab === 'history' && <HistoryView />}
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.0）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.1）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

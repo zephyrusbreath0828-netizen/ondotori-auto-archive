@@ -21,7 +21,8 @@ import {
   type DataProbe,
 } from './diagnosis';
 
-export type RunScope = 'all' | 'filtered' | 'single';
+/** all = 全機器 / filtered = 表示中 / selected = 選択中 / single = 行の個別診断 */
+export type RunScope = 'all' | 'filtered' | 'selected' | 'single';
 
 export interface DiagnosisRunState {
   running: boolean;

@@ -59,13 +59,19 @@ function unselectableReason(device: MonthlyDevice): string {
 }
 
 export interface MonthlyCsvViewProps {
-  /** ホーム画面から引き継いだシリアル番号（指定があればその機器だけを選択） */
+  /** ホーム画面から引き継いだシリアル番号（1台。v1.1.2 互換） */
   initialSerial?: string | null;
+  /** ホーム画面で選択したシリアル番号（複数。v1.1.4） */
+  initialSerials?: string[] | null;
   /** 引き継ぎを使い終えたことを親へ通知する */
   onInitialConsumed?: () => void;
 }
 
-export function MonthlyCsvView({ initialSerial = null, onInitialConsumed }: MonthlyCsvViewProps = {}) {
+export function MonthlyCsvView({
+  initialSerial = null,
+  initialSerials = null,
+  onInitialConsumed,
+}: MonthlyCsvViewProps = {}) {
   const now = new Date();
   const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
@@ -95,22 +101,35 @@ export function MonthlyCsvView({ initialSerial = null, onInitialConsumed }: Mont
     setCheckedAt(cache.checkedAt);
   }, []);
 
-  /* v1.1.2: ホーム画面で選んだ機器を引き継ぐ（対象外の場合は理由を表示） */
+  /* v1.1.4: ホーム画面で選択した機器（複数可）を引き継ぐ（対象外は理由を添えて除外する） */
+  const wantedSerials = useMemo(() => {
+    if (initialSerials && initialSerials.length > 0) return initialSerials;
+    if (initialSerial) return [initialSerial];
+    return [];
+  }, [initialSerial, initialSerials]);
+  const wantedKey = wantedSerials.join(',');
+
   useEffect(() => {
-    if (!initialSerial) return;
+    if (!wantedKey) return;
     if (devices.length === 0) return;
-    const serial = initialSerial.trim().toUpperCase();
-    const target = devices.find((device) => device.serialNumber === serial);
-    if (target && selectable(target)) {
-      setSelected([target.id]);
-      setInfo(`ホーム画面で選択した「${target.deviceName}」を選択しました。年月を確認して「取得を実行」してください。`);
-    } else if (target) {
-      setInfo(`「${target.deviceName}」は月次CSVの対象外です。${unselectableReason(target)}`);
-    } else {
-      setInfo(`ホーム画面の機器（${serial}）は機器一覧に見つかりませんでした。「機器管理」で確認してください。`);
+    const wanted = new Set(wantedKey.split(',').map((serial) => serial.trim().toUpperCase()));
+    const matched = devices.filter((device) => wanted.has(device.serialNumber));
+    const usable = matched.filter((device) => selectable(device));
+    const skipped = matched.filter((device) => !selectable(device));
+    const missing = wanted.size - matched.length;
+    setSelected(usable.map((device) => device.id));
+    const parts = [
+      `ホーム画面で選択した ${usable.length} 台を対象にしました。年月を確認して「取得を実行」してください。`,
+    ];
+    if (skipped.length > 0) {
+      parts.push(
+        `対象外の ${skipped.length} 台（${skipped.map((device) => device.deviceName).join('・')}）は選択していません。`,
+      );
     }
+    if (missing > 0) parts.push(`機器一覧に見つからないシリアルが ${missing} 件あります。`);
+    setInfo(parts.join(''));
     onInitialConsumed?.();
-  }, [initialSerial, devices, onInitialConsumed]);
+  }, [wantedKey, devices, onInitialConsumed]);
 
   const { start, end } = monthRangeJst(year, month);
 

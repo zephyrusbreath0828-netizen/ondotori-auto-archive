@@ -4,7 +4,7 @@ import type { ApiErrorPayload, SessionInfo } from './types';
 import { Brand } from './components/Brand';
 import { LoginGate } from './components/LoginGate';
 import { Notice } from './components/Notice';
-import { Tabs, type TabKey } from './components/Tabs';
+import { TAB_LABEL, Tabs, type TabKey } from './components/Tabs';
 import { ArchiveView } from './views/ArchiveView';
 import { ConnectionTestView } from './views/ConnectionTestView';
 import { DevicesView } from './views/DevicesView';
@@ -21,12 +21,15 @@ function toErrorPayload(error: unknown): ApiErrorPayload {
   return { kind: 'network', message: error instanceof Error ? error.message : '不明なエラーが発生しました。' };
 }
 
+/** ヘッダーに出す3画面。それ以外はホーム配下の画面として扱う */
+const HEADER_TABS: TabKey[] = ['home', 'devices', 'history'];
+
 export default function App() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('home');
-  /** ホーム画面から月次CSV出力へ引き継ぐシリアル番号 */
-  const [csvSerial, setCsvSerial] = useState<string | null>(null);
+  /** ホーム画面の操作パネルから引き継ぐシリアル番号（複数可） */
+  const [csvSerials, setCsvSerials] = useState<string[] | null>(null);
 
   const loadSession = useCallback(async () => {
     try {
@@ -54,9 +57,11 @@ export default function App() {
     } finally {
       setSession(null);
       setTab('home');
-      setCsvSerial(null);
+      setCsvSerials(null);
     }
   };
+
+  const consumeCsvSerials = useCallback(() => setCsvSerials(null), []);
 
   if (!session) {
     if (sessionError) {
@@ -80,6 +85,7 @@ export default function App() {
     !session.env.loginPass ? 'ONDOTORI_LOGIN_PASS' : null,
   ].filter((item): item is string => Boolean(item));
   const setup = session.setup;
+  const onHomeChild = !HEADER_TABS.includes(tab);
 
   return (
     <div className="min-h-screen pb-14">
@@ -100,7 +106,7 @@ export default function App() {
               <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
               {missingEnv.length === 0 ? 'Ready' : 'Setup'}
             </span>
-            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.3</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">v1.1.4</span>
             <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={handleLogout}>
               ログアウト
             </button>
@@ -109,6 +115,15 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-[1200px] px-5 pt-6">
+        {onHomeChild && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-line pb-2.5">
+            <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={() => setTab('home')}>
+              ← ホームへ戻る
+            </button>
+            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">/ {TAB_LABEL[tab]}</span>
+          </div>
+        )}
+
         {(missingEnv.length > 0 || envProblems.length > 0) && (
           <div className="mb-4">
             <Notice tone="warning" title="T&D API の認証情報が不足しています" meta={missingEnv}>
@@ -133,9 +148,9 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.3 では必須ではありません）" meta={setup.supabaseMissing}>
-              「ホーム（接続確認・観測データ）」「月次CSV出力」「機器管理」は Supabase なしで動作します。Vercel の Cron による
-              自動取得と「月次アーカイブ」を使う場合のみ、
+            <Notice tone="info" title="Supabase 未設定（v1.1.4 では必須ではありません）" meta={setup.supabaseMissing}>
+              「ホーム」「機器管理」「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と
+              「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
               を登録してください。本番用 Cron は無効にしています。
             </Notice>
@@ -145,16 +160,15 @@ export default function App() {
         {tab === 'home' && (
           <HomeView
             onNavigate={setTab}
-            supabaseReady={Boolean(setup?.supabase)}
-            onOpenCsv={(serial) => {
-              setCsvSerial(serial);
+            onOpenCsv={(serials) => {
+              setCsvSerials(serials);
               setTab('csv');
             }}
           />
         )}
         {tab === 'diagnosis' && <DiagnosisView />}
         {tab === 'csv' && (
-          <MonthlyCsvView initialSerial={csvSerial} onInitialConsumed={() => setCsvSerial(null)} />
+          <MonthlyCsvView initialSerials={csvSerials} onInitialConsumed={consumeCsvSerials} />
         )}
         {tab === 'monthly' && <MonthlyView onNavigate={setTab} />}
         {tab === 'archive' && <ArchiveView />}
@@ -163,7 +177,7 @@ export default function App() {
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.3）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.4）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

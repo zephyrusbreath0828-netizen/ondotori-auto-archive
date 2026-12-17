@@ -1480,3 +1480,47 @@ git push origin develop
 ## O-6 設計のみ（未有効）
 
 日次自動バックアップ／月次CSVの自動生成／既存Excelの月次更新／古いバックアップの整理。Cron は追加せず、自動実行は行わない。詳細は `docs/BOX_INTEGRATION.md`。
+
+---
+
+# 付録P — v1.2.0 デプロイ修正（Serverless Functions 12個上限エラー対応・バージョンは 1.2.0 のまま）
+
+## P-1 発生したエラー
+
+Vercel Hobby プランへのデプロイ時に `No more than 12 Serverless Functions can be added to a Deployment on the Hobby plan.` で失敗。
+
+## P-2 原因（調査結果）
+
+- Vercel は `api/` 配下の `.ts` / `.js` などのファイルを 1 ファイル = 1 Serverless Function として数える（`api/archive/run.ts` のようなネストも 1 個ずつ）。
+- v1.2.0 の配布 zip 自体は `api/index.ts` の **1 個だけ**（`/api/*` はすべて `api/index.ts` → `src/server/router.ts` が内部で振り分ける）。Box 関連ルートも `src/server/routes/box.ts` にあり、追加の Function は 0 個。
+- しかし develop ブランチには v1.0.x 時代の per-route な API ファイルが残っていた。最大 15 個（`api/login.ts` `api/logout.ts` `api/session.ts` `api/devices.ts` `api/observations.ts` `api/test-connection.ts` `api/archive.ts` `api/archive/summary.ts` `api/archive/jobs.ts` `api/archive/rows.ts` `api/archive/run.ts` `api/archive/retry.ts` `api/cron/monthly.ts` `api/cron/resume.ts` `api/[...path].ts`）＋ `api/index.ts` = 最大 16 個となり、Hobby の上限 12 個を超過する。
+- これまでの適用スクリプト（`apply-develop-v1.1.x.sh` / `v1.2.0.sh`）は「上書き・追加のみ」で旧ファイルを削除していなかった。成果物リポジトリにも旧ファイル（`api/[...path].ts` `api/archive.ts` `api/archive/run.ts` `api/cron/resume.ts` `api/session.ts`）が残存していた。
+
+## P-3 修正内容（バージョン 1.2.0 のまま・API コードの変更なし）
+
+- `scripts/fix-vercel-functions-v1.2.0.sh` を新規追加: develop の `api/` から `api/index.ts` 以外のファイルを tracked / untracked を問わず削除し、`.vercelignore` を作成・検証（Functions = 1）してから commit / push する。src・環境変数・`vercel.json`・既存データ・他ブランチには触れない。2 回目実行時は無変更で終了。
+- `.vercelignore` を新規追加: `api/*` を無視し `!api/index.ts` で許可（旧ファイルが残っていてもデプロイ対象に含めない二重の安全策）。
+- `scripts/apply-develop-v1.2.0.sh` を更新: zip 展開直後に旧 API エントリポイントを自動削除し、`.vercelignore` を用意し、Functions が 1 個でなければ警告（12 個超なら中止）する。
+- API ルートの統合は v1.2.0 のまま: `/api/box/*`（status / connect / callback / disconnect / check / folders / folder / test-upload / test-file/delete）は `api/index.ts` → `src/server/router.ts` → `src/server/routes/box.ts` で処理。OAuth（PKCE S256・state・state 束縛 Cookie）、トークンの AES-256-GCM 暗号化、ログイン必須・同一オリジン検査は変更なし。
+- `api/index.ts`・`vercel.json`（crons なし・rewrite のみ）・`package.json`（version 1.2.0）は変更なし。
+
+## P-4 適用方法
+
+```bash
+cd ~/ondotori-auto-archive && git checkout develop && git pull --ff-only
+bash scripts/fix-vercel-functions-v1.2.0.sh ~/ondotori-auto-archive
+```
+
+（新 zip を従来の `bash scripts/apply-develop-v1.2.0.sh ~/ondotori-auto-archive ~/Downloads/ondotori-auto-archive-v1.2.0.zip` で適用しても、スクリプトが旧 API を自動削除する）
+
+## P-5 検証結果（この環境で実施）
+
+- `npm run typecheck` 0 エラー、`npm run build` 成功（CSS 33.44 kB / JS 403.34 kB・gzip 111.69 kB）
+- モック Box API + モック Upstash REST の自動テスト **22 件すべて PASS**（再実行。既存機能・Box OAuth の欠落なし）
+- 旧 API 16 ファイル＋ `api/index.ts`（計 17 ファイル、v1.0.x 相当）を持つ develop ブランチをローカルの bare リポジトリで再現し、`fix-vercel-functions-v1.2.0.sh` を実行 → 16 ファイル削除・`.vercelignore` 追加・push、remote の `api/` は `api/index.ts` のみ（Functions 1 個）。`src/router.ts` は未変更。2 回目実行は「変更はありません」で終了
+- 配布 zip 内の Serverless Functions: `api/index.ts` の 1 個のみ（`api/` 配下の `.ts/.js` は 1 ファイル）。`vercel.json` に `crons` なし
+
+## P-6 未検証
+
+- 実際の Vercel Hobby プロジェクトでの再デプロイ成功（この環境からは Vercel へデプロイできないため、Function 数のカウントとスクリプト動作のみ確認）
+

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # v1.2.0 Box OAuth 2.0 連携（接続・フォルダ選択・テストCSV保存）を develop ブランチへ適用する。
 # 使い方: bash scripts/apply-develop-v1.2.0.sh ~/ondotori-auto-archive ~/Downloads/ondotori-auto-archive-v1.2.0.zip
-# 既存ファイルは zip 内の同名ファイルで上書きされ、新規ファイルが追加されます（削除は行いません）。
+# 既存ファイルは zip 内の同名ファイルで上書きされ、新規ファイルが追加されます。
+# 旧APIエントリポイント（v1.0.x の per-route 関数）だけは削除し、Functions を api/index.ts の1個に固定します。
 set -euo pipefail
 
 REPO="${1:-$HOME/ondotori-auto-archive}"
@@ -29,6 +30,28 @@ fi
 
 unzip -oq "$ZIP" -d "$REPO"
 
+# --- 旧APIエントリポイントの削除（Vercel Hobby の12関数上限対策・api/index.ts の1個に固定） ---
+# v1.0.x 時代の api/session.ts, api/archive.ts, api/archive/run.ts, api/cron/monthly.ts, api/[...path].ts などは
+# すでに api/index.ts → src/server/router.ts に統合済み。残っていると1ファイル=1関数として数えられ上限を超える。
+while IFS= read -r -d '' f; do
+  rel="${f#"$REPO"/}"
+  if [ "$rel" = "api/index.ts" ]; then
+    continue
+  fi
+  if git -C "$REPO" --literal-pathspecs ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+    git -C "$REPO" --literal-pathspecs rm -f -q -- "$rel"
+  else
+    rm -f -- "$f"
+  fi
+  echo "delete legacy api: $rel"
+done < <(find "$REPO/api" -type f -print0 2>/dev/null)
+find "$REPO/api" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+
+# 二重の安全策: api/index.ts 以外の api/ を Vercel のデプロイ対象から外す
+if [ ! -f "$REPO/.vercelignore" ]; then
+  printf '%s\n' '# Serverless Functions を api/index.ts の1個だけにする（Vercel Hobby の12個上限対策）' 'api/*' '!api/index.ts' > "$REPO/.vercelignore"
+fi
+
 VERSION="$(node -p "require('$REPO/package.json').version")"
 if [ "$VERSION" != "1.2.0" ]; then
   echo "ERROR: package.json の version が $VERSION です（1.2.0 を想定）。"
@@ -46,6 +69,8 @@ for f in \
   src/server/routes/box.ts \
   src/views/BoxView.tsx \
   docs/BOX_INTEGRATION.md \
+  scripts/fix-vercel-functions-v1.2.0.sh \
+  .vercelignore \
   .env.example ; do
   if [ ! -f "$REPO/$f" ]; then
     echo "ERROR: 必須ファイルがありません: $f"
@@ -58,10 +83,13 @@ grep -q 'boxStatus' "$REPO/src/lib/api.ts" || { echo "ERROR: 画面用 API ク�
 grep -q 'BOX_TOKEN_ENCRYPTION_KEY' "$REPO/.env.example" || { echo "ERROR: .env.example に Box の項目が入っていません。"; exit 1; }
 grep -q "tab === 'box'" "$REPO/src/App.tsx" || { echo "ERROR: App.tsx に Box 連携画面の表示が入っていません。"; exit 1; }
 
-API_COUNT="$(find "$REPO/api" -name '*.ts' | wc -l | tr -d ' ')"
+API_COUNT="$(find "$REPO/api" -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' \) | wc -l | tr -d ' ')"
 if [ "$API_COUNT" -gt 12 ]; then
-  echo "ERROR: Serverless Functions が $API_COUNT 個あります（上限12）。"
+  echo "ERROR: Serverless Functions が $API_COUNT 個あります（上限12）。scripts/fix-vercel-functions-v1.2.0.sh を実行してください。"
   exit 1
+fi
+if [ "$API_COUNT" -ne 1 ]; then
+  echo "WARN: Serverless Functions が $API_COUNT 個です（api/index.ts の1個を想定）。scripts/fix-vercel-functions-v1.2.0.sh で整理できます。"
 fi
 
 if grep -q '"crons"' "$REPO/vercel.json" 2>/dev/null; then

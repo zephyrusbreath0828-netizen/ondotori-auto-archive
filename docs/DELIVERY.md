@@ -1524,3 +1524,32 @@ bash scripts/fix-vercel-functions-v1.2.0.sh ~/ondotori-auto-archive
 
 - 実際の Vercel Hobby プロジェクトでの再デプロイ成功（この環境からは Vercel へデプロイできないため、Function 数のカウントとスクリプト動作のみ確認）
 
+---
+
+# 付録Q — v1.2.0 表示修正（Supabase 未設定の説明欄を削除・バージョンは 1.2.0 のまま）
+
+## Q-1 修正内容
+
+- `src/App.tsx` から、全画面の上部に表示していた説明欄「Supabase 未設定（v1.2.0 では必須ではありません）」（`Notice tone="info"` と `meta={setup.supabaseMissing}`）を削除した。
+- 同じ目的の Supabase 未設定表示は他に無いことを確認（`src/views`・`src/components` を検索。`DevicesView` の「保存場所と保存範囲（データベース不使用）」は localStorage の説明であり Supabase 未設定の表示ではないため維持）。
+- 削除は表示ブロックのみ。`setup`（`session.setup.supabase`）は `DevicesView` の `supabaseReady` 判定で引き続き使用しており、`src/server/routes/session.ts` の `setup.supabaseMissing` 返却、Supabase 関連コード（`src/server/lib/supabase.ts`、`src/components/SupabaseDevices.tsx`、`src/server/routes/devices.ts`・`archive.ts`・`cron.ts`）、環境変数（`SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`）、`supabase/schema.sql`、保存済みデータは一切変更・削除していない。
+
+## Q-2 変更ファイル
+
+- `src/App.tsx`（Supabase 未設定の説明欄 10 行を削除）のみ。差分は削除のみで追加行なし。
+- `docs/DELIVERY.md`（本付録を追記）
+
+## Q-3 変更していないもの
+
+- `api/index.ts`（Serverless Functions は 1 個のまま）、`vercel.json`（crons なし）、`package.json`（version 1.2.0）、Box 連携（`src/server/lib/box/*`・`src/server/routes/box.ts`・`src/views/BoxView.tsx`）、T&D WebStorage 接続、機器管理（localStorage）、取得履歴、月次CSV出力、認証処理（`src/server/lib/auth.ts`・`src/server/routes/session.ts`）、既存環境変数。
+
+## Q-4 検証結果（この環境で実施）
+
+- `npm run typecheck` 0 エラー、`npm run build` 成功（CSS 33.44 kB / JS 402.74 kB・gzip 111.50 kB）
+- ビルド済み `dist/assets/*.js` に「Supabase 未設定」「必須ではありません」の文字列が含まれないこと（grep 0 件）
+- モック Box API + モック Upstash REST の自動テスト **22 件すべて PASS**（サーバー側は無変更）
+- 配布 zip の Serverless Functions は `api/index.ts` の 1 個のみ
+
+## Q-5 未検証
+
+- Vercel 上での再デプロイ後の画面表示（この環境からは Vercel へデプロイできないため、ビルド成果物の文字列確認まで）

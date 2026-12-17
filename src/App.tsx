@@ -188,17 +188,6 @@ export default function App() {
           </div>
         )}
 
-        {setup && !setup.supabase && (
-          <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.2.0 では必須ではありません）" meta={setup.supabaseMissing}>
-              「ホーム」「機器管理」「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と
-              「月次アーカイブ」を使う場合のみ、
-              <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
-              を登録してください。本番用 Cron は無効にしています。
-            </Notice>
-          </div>
-        )}
-
         {tab === 'home' && (
           <HomeView
             onNavigate={setTab}

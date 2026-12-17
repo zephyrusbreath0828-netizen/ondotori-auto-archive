@@ -12,8 +12,21 @@ import { DevicesView } from './views/DevicesView';
 import { DiagnosisView } from './views/DiagnosisView';
 import { HistoryView } from './views/HistoryView';
 import { HomeView } from './views/HomeView';
+import { BoxView } from './views/BoxView';
 import { MonthlyCsvView } from './views/MonthlyCsvView';
 import { MonthlyView } from './views/MonthlyView';
+
+/** v1.2.0: Box OAuth のコールバック戻り先（/?tab=box&box=...）から画面を開く */
+const TAB_KEYS: TabKey[] = ['home', 'diagnosis', 'test', 'csv', 'monthly', 'archive', 'devices', 'history', 'box'];
+function initialTabFromUrl(): TabKey {
+  try {
+    const value = new URLSearchParams(window.location.search).get('tab');
+    if (value && (TAB_KEYS as string[]).includes(value)) return value as TabKey;
+  } catch {
+    /* URL が読めない環境ではホーム */
+  }
+  return 'home';
+}
 
 function toErrorPayload(error: unknown): ApiErrorPayload {
   if (error instanceof ApiClientError) {
@@ -28,7 +41,7 @@ const HEADER_TABS: TabKey[] = ['home', 'devices', 'history'];
 export default function App() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabKey>('home');
+  const [tab, setTab] = useState<TabKey>(initialTabFromUrl);
   /** ホーム画面の操作パネルから引き継ぐシリアル番号（複数可） */
   const [csvSerials, setCsvSerials] = useState<string[] | null>(null);
   /** ホーム画面の選択状態（画面を移動しても維持する） */
@@ -50,6 +63,19 @@ export default function App() {
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  // v1.2.0: Box 認証から戻ったときの ?tab=box を読んだあと、URL から tab だけを取り除く
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('tab')) {
+        url.searchParams.delete('tab');
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      /* 履歴APIが使えない環境では何もしない */
+    }
+  }, []);
 
   const handleLogin = async (password: string) => {
     await api.login(password);
@@ -164,7 +190,7 @@ export default function App() {
 
         {setup && !setup.supabase && (
           <div className="mb-4">
-            <Notice tone="info" title="Supabase 未設定（v1.1.5 では必須ではありません）" meta={setup.supabaseMissing}>
+            <Notice tone="info" title="Supabase 未設定（v1.2.0 では必須ではありません）" meta={setup.supabaseMissing}>
               「ホーム」「機器管理」「月次CSV出力」は Supabase なしで動作します。Vercel の Cron による自動取得と
               「月次アーカイブ」を使う場合のみ、
               <code className="font-mono">SUPABASE_URL</code> と <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
@@ -203,9 +229,10 @@ export default function App() {
         {tab === 'devices' && <DevicesView supabaseReady={Boolean(setup?.supabase)} />}
         {tab === 'history' && <HistoryView />}
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
+        {tab === 'box' && <BoxView />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.1.5）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.2.0）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

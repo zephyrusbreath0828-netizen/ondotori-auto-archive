@@ -511,7 +511,7 @@ export function HomeView({
               登録 {devices.length}台・通常非表示 {hidden.length}台・診断済み {diagnosedCount}台
             </p>
           </div>
-          <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.5</span>
+          <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.2.0</span>
         </div>
 
         {notice && <Notice tone="info" title={notice} />}
@@ -716,7 +716,7 @@ export function HomeView({
               起動時の自動診断は行いません。絞り込みは保存済みの結果だけを使い、APIは呼びません。
             </p>
           </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.1.5</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.2.0</span>
         </div>
       </section>
 
@@ -1132,6 +1132,24 @@ export function HomeView({
 
       {/* 04〜08 観測データ表示（PC・モバイル共通） */}
       <div className="mt-5 space-y-5">
+      {/* v1.2.0: Box連携への入口（PC・モバイル共通） */}
+      <section className="card">
+        <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between md:px-5">
+          <div>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">Box連携（バックアップ）</h2>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-mute">
+              Boxへの接続、バックアップ先フォルダの選択、テストCSVの保存と検証を行います。日次バックアップの自動実行はまだ有効にしていません。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary min-h-11 w-full shrink-0 px-3.5 text-[12.5px] sm:w-auto"
+            onClick={() => onNavigate('box')}
+          >
+            Box連携を開く
+          </button>
+        </div>
+      </section>
       {/* 04 観測データ表示（PC・モバイル共通） */}
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">

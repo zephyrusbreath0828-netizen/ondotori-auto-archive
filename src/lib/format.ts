@@ -42,6 +42,12 @@ export function isErrorValue(value: string | undefined): boolean {
   return typeof value === 'string' && /^E\d$/.test(value);
 }
 
+/** ミリ秒（UNIX epoch）→ 「YYYY/MM/DD HH:mm:ss」（日本時間）。null は「—」 */
+export function formatEpochJst(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—';
+  return formatIsoJstSeconds(new Date(ms).toISOString());
+}
+
 /** ISO 文字列 → 「YYYY/MM/DD HH:mm」（日本時間） */
 export function formatIsoJst(iso: string | null | undefined): string {
   if (!iso) return '—';

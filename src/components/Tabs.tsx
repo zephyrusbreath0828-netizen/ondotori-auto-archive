@@ -1,4 +1,4 @@
-export type TabKey = 'home' | 'diagnosis' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history';
+export type TabKey = 'home' | 'diagnosis' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history' | 'box';
 
 /**
  * v1.1.5 ヘッダーメニュー（PC版）
@@ -23,6 +23,7 @@ export const TAB_LABEL: Record<TabKey, string> = {
   monthly: '月次データ取得',
   archive: '月次アーカイブ',
   test: '接続テスト（詳細診断）',
+  box: 'Box連携',
 };
 
 export function Tabs({ active, onChange }: { active: TabKey; onChange: (tab: TabKey) => void }) {

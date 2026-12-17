@@ -16,7 +16,7 @@ const NAV: Array<{ key: TabKey; label: string }> = [
   { key: 'history', label: '取得履歴' },
 ];
 
-export const APP_VERSION = 'v1.1.5';
+export const APP_VERSION = 'v1.2.0';
 
 export function MobileHeader({
   tab,

@@ -13,6 +13,17 @@ import {
 import { cronMonthly, cronResume } from './routes/cron.js';
 import { fetchMonthlyChunk } from './routes/monthly.js';
 import { fetchDeviceStatus, listRegisteredDevices } from './routes/monthlyDevices.js';
+import {
+  boxCallback,
+  boxCheck,
+  boxConnect,
+  boxDisconnect,
+  boxFolders,
+  boxSelectFolder,
+  boxStatus,
+  boxTestFileDelete,
+  boxTestUpload,
+} from './routes/box.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -93,6 +104,19 @@ const ROUTES: Record<string, Route> = {
   // v1.1.1: WebStorage 登録機器の一覧と稼働状態
   '/monthly/registered': { methods: ['GET'], run: listRegisteredDevices },
   '/monthly/status': { methods: ['POST'], run: fetchDeviceStatus },
+
+  // v1.2.0: Box OAuth 2.0 連携（接続・状態・フォルダ選択・テストCSV保存）
+  '/box/status': { methods: ['GET'], run: boxStatus },
+  '/box/connect': { methods: ['POST'], run: boxConnect },
+  // コールバックは Box からのトップレベル遷移。アプリのセッションCookie（SameSite=Strict）は付かないため、
+  // state Cookie（SameSite=Lax）とサーバー側 state レコードで検証する。
+  '/box/callback': { methods: ['GET'], run: boxCallback },
+  '/box/disconnect': { methods: ['POST'], run: boxDisconnect },
+  '/box/check': { methods: ['POST'], run: boxCheck },
+  '/box/folders': { methods: ['GET'], run: boxFolders },
+  '/box/folder': { methods: ['POST'], run: boxSelectFolder },
+  '/box/test-upload': { methods: ['POST'], run: boxTestUpload },
+  '/box/test-file/delete': { methods: ['POST'], run: boxTestFileDelete },
 };
 
 function sessionRouter(req: VercelRequest, res: VercelResponse): Promise<void> | void {
@@ -138,7 +162,7 @@ export async function handleApiRequest(req: VercelRequest, res: VercelResponse):
     fail(res, 404, {
       kind: 'validation',
       message: 'APIのパスが見つかりません。',
-      hint: '利用できるパスは /api/session, /api/devices, /api/observations, /api/test-connection, /api/archive, /api/monthly/chunk, /api/monthly/registered, /api/monthly/status, /api/cron/monthly, /api/cron/resume です。',
+      hint: '利用できるパスは /api/session, /api/devices, /api/observations, /api/test-connection, /api/archive, /api/monthly/chunk, /api/monthly/registered, /api/monthly/status, /api/cron/monthly, /api/cron/resume, /api/box/* です。',
     });
     return;
   }

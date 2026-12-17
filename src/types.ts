@@ -406,3 +406,107 @@ export interface DeviceMonthResult {
   /** 取得に失敗した場合は null（不完全なデータを完全版として扱わない） */
   csv: string | null;
 }
+
+/* ===== v1.2.0: Box 連携 ===== */
+
+export type BoxConnectionState = 'connected' | 'disconnected' | 'expired' | 'error' | 'insufficient';
+
+export interface BoxTestStepView {
+  id: string;
+  label: string;
+  status: 'ok' | 'fail' | 'skip';
+  message: string;
+}
+
+export interface BoxAccountView {
+  id: string;
+  name: string;
+  login: string;
+}
+
+export interface BoxFolderRef {
+  id: string;
+  name: string;
+}
+
+export interface BoxBackupView {
+  at: number;
+  ok: boolean;
+  kind: 'test';
+  fileName: string;
+  fileId: string | null;
+  bytes: number;
+  message: string;
+}
+
+export interface BoxTestView {
+  at: number;
+  ok: boolean;
+  fileName: string;
+  fileId: string | null;
+  sha1: string | null;
+  bytes: number | null;
+  message: string;
+  steps: BoxTestStepView[];
+}
+
+export interface BoxErrorView {
+  code: string;
+  message: string;
+  at: number;
+}
+
+export interface BoxConnectionView {
+  state: BoxConnectionState;
+  account: BoxAccountView | null;
+  connectedAt: number | null;
+  lastAuthAt: number | null;
+  lastCheckedAt: number | null;
+  folder: BoxFolderRef | null;
+  lastBackup: BoxBackupView | null;
+  lastTest: BoxTestView | null;
+  lastError: BoxErrorView | null;
+}
+
+export interface BoxStatusResponse {
+  configured: boolean;
+  missing: string[];
+  problems: string[];
+  storage: 'upstash' | 'file' | null;
+  suggestedRedirectUri: string | null;
+  connection: BoxConnectionView;
+}
+
+export interface BoxFolderInfoView {
+  id: string;
+  name: string;
+  parentId: string | null;
+  canUpload: boolean | null;
+}
+
+export interface BoxFoldersResponse {
+  folder: BoxFolderInfoView;
+  parentId: string | null;
+  folders: BoxFolderRef[];
+  fetchedAt: number;
+}
+
+export interface BoxSelectFolderResponse {
+  folder: BoxFolderRef | null;
+  canUpload: boolean | null;
+}
+
+export interface BoxTestUploadResponse {
+  at: number;
+  ok: boolean;
+  message: string;
+  fileName: string;
+  fileId: string | null;
+  sha1: string | null;
+  bytes: number | null;
+  steps: BoxTestStepView[];
+}
+
+export interface BoxCheckResponse {
+  connection: BoxConnectionView;
+}

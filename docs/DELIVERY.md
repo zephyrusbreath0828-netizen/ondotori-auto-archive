@@ -1431,3 +1431,52 @@ git push origin develop
 - 実APIでの一斉診断・個別診断・レート制限待機、実機での localStorage 復元
 - 実機のタップ操作・スクリーンリーダー・キーボード操作（実装のみ）
 - 月次CSV/ZIP の実データ取得（既存処理のため変更なし）
+
+---
+
+# 付録O — v1.2.0 Box OAuth 2.0 連携・接続テストCSV保存
+
+作成日: 2026年12月17日 / バージョン: 1.2.0（v1.1.5 からの追加。既存機能・保存キー・環境変数は変更なし）
+
+## O-1 追加したもの（実装済み）
+
+| 区分 | 内容 |
+| --- | --- |
+| OAuth | Authorization Code + PKCE(S256) + state（サーバー保存・10分・一度きり） + state 束縛 Cookie。`/api/box/connect` → Box 認可 → `/api/box/callback` |
+| 接続管理 | 状態（接続済み／未接続／認証期限切れ／接続エラー／権限不足）、接続アカウント、最終認証・最終接続確認・最終バックアップ日時と結果、接続確認、接続解除（Box 側 revoke を試行） |
+| フォルダ | 一覧（フォルダのみ・1000件ページング）、階層移動（上へ／開く）、`permissions.can_upload` の確認、保存先フォルダIDの保存。書き込み不可フォルダは選択拒否（403） |
+| テストCSV | 8手順（認証確認→フォルダ権限→生成→アップロード→結果確認→ファイルID→再取得して SHA-1 と本文を検証→画面表示）。架空の測定値のみ。同名既存時は時刻付き別名で新規作成（上書きしない）。削除は画面の確認＋API の `confirm: true` 必須 |
+| トークン保存 | AES-256-GCM で1レコードに暗号化し Upstash Redis（Free）へ保存。更新は `SET NX PX` ロック＋Lua 解放で排他。401 時は条件付きで1回だけ再更新。失敗時は既存トークンを破壊せず状態だけ「認証期限切れ」に |
+| 画面 | `src/views/BoxView.tsx`（PC/モバイル共通・44px タップ領域）。ホーム画面と PC ヘッダー配下に「Box連携」への導線（ヘッダーの3メニューは v1.1.5 のまま） |
+
+## O-2 追加ファイル
+
+- `src/server/lib/box/config.ts` / `crypto.ts` / `store.ts` / `oauth.ts` / `connection.ts` / `client.ts` / `testCsv.ts`
+- `src/server/routes/box.ts`、`src/views/BoxView.tsx`
+- `docs/BOX_INTEGRATION.md`（調査・保存先の比較・日次バックアップ／月次CSV／Excel更新／古いバックアップ整理の設計）
+- `scripts/apply-develop-v1.2.0.sh`
+
+変更ファイル: `src/server/router.ts`、`src/lib/api.ts`、`src/types.ts`、`src/lib/format.ts`、`src/App.tsx`、`src/components/Tabs.tsx`、`src/components/mobile/MobileHeader.tsx`（APP_VERSION）、`src/views/HomeView.tsx`（Box連携への入口・版表示）、`index.html`、`package.json`、`.env.example`、`.gitignore`（`.box-store/`）
+
+## O-3 環境変数（追加）
+
+`BOX_CLIENT_ID` / `BOX_CLIENT_SECRET` / `BOX_REDIRECT_URI`（`https://<本番ホスト>/api/box/callback`） / `BOX_TOKEN_ENCRYPTION_KEY`（32バイト鍵: `openssl rand -base64 32`） / `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`（Vercel Marketplace の Upstash Redis Free。`KV_REST_API_URL` / `KV_REST_API_TOKEN` でも可）
+
+既存の環境変数（`APP_LOGIN_PASSWORD` `SESSION_SECRET` `ONDOTORI_*` `SUPABASE_*` `CRON_SECRET`）は変更・削除なし。テスト用の上書き（`BOX_AUTHORIZE_URL` `BOX_API_BASE_URL` `BOX_UPLOAD_BASE_URL` `BOX_TOKEN_STORE_DIR` `BOX_ALLOW_INSECURE_REDIRECT`）は通常未設定。
+
+## O-4 検証結果（この環境で実施）
+
+- `npm run typecheck` 0エラー、`npm run build` 成功（CSS 33.44 kB / JS 403.33 kB・gzip 111.69 kB）
+- モックの Box API とモックの Upstash REST を使った自動テスト **22 件すべて PASS**（暗号化の改ざん検知、未ログイン 401、state 不一致・再利用拒否、PKCE 検証、暗号文にトークン平文が含まれないこと、接続確認、フォルダ一覧・権限・選択、テスト保存 8 手順・SHA-1 検証、同名時の別名保存、削除の確認必須、並行更新で refresh 1 回、401 再試行、refresh 失敗時にトークンを消さない・再接続で復旧、403 で権限不足、切断、破損データ、保存先未設定で 503）
+- 画面表示（モック API、Vite）: 390px / 1280px / 認証期限切れ 390px のスクリーンショットを取得し画像解析で確認（結果は最終報告に記載）
+- Serverless Functions 1 個（`api/index.ts` のみ）、`vercel.json` に crons なし
+
+## O-5 未検証（確認済みと扱わない）
+
+- 実在の Box アカウント・Box Developers アプリでの OAuth 認証（Client ID / Secret がこの環境に無い）
+- Vercel 上での Upstash Redis 接続、実環境での Preview 表示・実機操作
+- 実データを使った日次バックアップ等（設計のみ・未有効のため）
+
+## O-6 設計のみ（未有効）
+
+日次自動バックアップ／月次CSVの自動生成／既存Excelの月次更新／古いバックアップの整理。Cron は追加せず、自動実行は行わない。詳細は `docs/BOX_INTEGRATION.md`。

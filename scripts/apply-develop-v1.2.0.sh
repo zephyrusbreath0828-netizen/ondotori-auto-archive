@@ -60,16 +60,16 @@ fi
 
 for f in \
   src/server/lib/box/config.ts \
-  src/server/lib/box/crypto.ts \
   src/server/lib/box/store.ts \
   src/server/lib/box/oauth.ts \
-  src/server/lib/box/connection.ts \
   src/server/lib/box/client.ts \
-  src/server/lib/box/testCsv.ts \
   src/server/routes/box.ts \
   src/views/BoxView.tsx \
   docs/BOX_INTEGRATION.md \
   scripts/fix-vercel-functions-v1.2.0.sh \
+  scripts/vercel-preflight.mjs \
+  scripts/vercel-output-audit.mjs \
+  .github/workflows/functions-guard.yml \
   .vercelignore \
   .env.example ; do
   if [ ! -f "$REPO/$f" ]; then
@@ -91,6 +91,8 @@ fi
 if [ "$API_COUNT" -ne 1 ]; then
   echo "WARN: Serverless Functions が $API_COUNT 個です（api/index.ts の1個を想定）。scripts/fix-vercel-functions-v1.2.0.sh で整理できます。"
 fi
+
+grep -q 'vercel-preflight.mjs' "$REPO/vercel.json" || { echo "ERROR: vercel.json の buildCommand に preflight が入っていません。"; exit 1; }
 
 if grep -q '"crons"' "$REPO/vercel.json" 2>/dev/null; then
   echo "ERROR: vercel.json に crons があります（自動取得は有効化しません）。"

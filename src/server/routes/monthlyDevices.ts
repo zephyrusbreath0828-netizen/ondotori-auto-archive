@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { readCredentials, wsRequest, WebStorageError } from '../lib/webstorage.js';
-import { normaliseSerial } from '../lib/validate.js';
+import { normaliseSerial } from '../lib/http.js';
 import { fail, ok } from '../lib/http.js';
 import { requireSession } from '../lib/auth.js';
 import { findModel, isDataSupported, roleOf } from '../../lib/models.js';

@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { fail, ok } from '../lib/http.js';
 import { requireSession } from '../lib/auth.js';
-import { parseMonthlyChunkInput } from '../lib/validate.js';
+import { parseMonthlyChunkInput } from '../lib/http.js';
 import { readCredentials, wsRequest, WebStorageError } from '../lib/webstorage.js';
 
 /**

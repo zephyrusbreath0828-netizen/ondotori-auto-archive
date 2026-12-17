@@ -6,33 +6,10 @@ import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/
 import { loadDevices, loadStatusCache, saveStatusCache } from '../lib/deviceStore';
 import { diagnosable } from '../lib/diagnosis';
 import { cancelDiagnosis, getRunState, startDiagnosis, subscribeRun } from '../lib/diagnosisRunner';
-import {
-  clearDiagnosisRecords,
-  getDiagnosisRecords,
-  latestDiagnosisAt,
-  subscribeDiagnosis,
-} from '../lib/diagnosisStore';
-import {
-  DATA_FILTERS,
-  DEFAULT_FILTERS,
-  HEALTH_FILTERS,
-  SELECTION_FILTERS,
-  activeFilters,
-  countByData,
-  countByHealth,
-  hiddenDevices,
-  isWorkTarget,
-  scopeDevices,
-  selectDevices,
-  type DataFilter,
-  type FilterKey,
-  type HealthFilter,
-  type HomeFilterState,
-  type SelectionFilter,
-} from '../lib/deviceFilter';
-import { clearFilters, loadFilters, saveFilters } from '../lib/filterStore';
+import { clearDiagnosisRecords, getDiagnosisRecords, latestDiagnosisAt, subscribeDiagnosis } from '../lib/diagnosisStore';
+import { DATA_FILTERS, DEFAULT_FILTERS, HEALTH_FILTERS, SELECTION_FILTERS, activeFilters, countByData, countByHealth, hiddenDevices, isWorkTarget, scopeDevices, selectDevices, type DataFilter, type FilterKey, type HealthFilter, type HomeFilterState, type SelectionFilter } from '../lib/deviceFilter';
+import { clearFilters, loadFilters, saveFilters } from '../lib/homeStore';
 import { periodLabel, periodRange, type HomePeriodKey } from '../lib/homeStore';
-import { fetchPeriodPoints } from '../lib/periodFetch';
 import { buildDeviceCsv, formatJst, type MergeOutcome, type MonthlyPoint } from '../lib/monthlyChunks';
 import { downloadCsv } from '../lib/csv';
 import { localInputToUnix, toLocalInputValue } from '../lib/format';
@@ -42,11 +19,10 @@ import type { TabKey } from '../components/Tabs';
 import { HomeDeviceTable } from '../components/HomeDeviceTable';
 import { MobileDeviceCard } from '../components/mobile/MobileDeviceCard';
 import { MobileFilterSheet } from '../components/mobile/MobileFilterSheet';
-import { MobileSelectionBar } from '../components/mobile/MobileSelectionBar';
-import { LatestValues } from '../components/LatestValues';
-import { ObservationDataTable } from '../components/ObservationDataTable';
 import { TimeSeriesChart } from '../components/TimeSeriesChart';
 import { Notice } from '../components/Notice';
+import { fullTimeLabel } from '../components/TimeSeriesChart';
+import { mergeMonthlyPoints, planChunks } from '../lib/monthlyChunks';
 
 /**
  * v1.1.5 ホーム画面（操作の中心）
@@ -1483,4 +1459,231 @@ export function HomeView({
       </div>
     </div>
   );
+}
+
+// ---- LatestValues.tsx を統合（ファイル数削減・機能は同じ） ----
+/**
+ * v1.1.2 最新観測値の表示（機器の測定項目に追従）
+ * 値が無い（未取得・欠測）場合は「—」を表示し、数値を捏造しない。
+ */
+
+export function LatestValues({
+  channels,
+  values,
+  observedAt,
+  sourceLabel,
+  battery,
+  rssi,
+}: {
+  channels: Array<{ label: string; unit: string }>;
+  values: Array<string | null>;
+  observedAt: string;
+  sourceLabel: string;
+  battery?: string | null;
+  rssi?: string | null;
+}) {
+  return (
+    <div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {channels.map((channel, index) => {
+          const value = values[index];
+          return (
+            <div key={`${channel.label}-${index}`} className="rounded-md border border-line bg-white px-4 py-3">
+              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">
+                CH{index + 1} {channel.label}
+              </p>
+              <p className="mt-1 flex items-baseline gap-1">
+                <span className="num text-[26px] font-bold leading-none tracking-tightest text-ink">
+                  {value === null || value === undefined || value === '' ? '—' : value}
+                </span>
+                <span className="text-[11px] text-ink-mute">{channel.unit}</span>
+              </p>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-mute">
+        <span>
+          {sourceLabel}: <span className="num text-ink-soft">{observedAt}</span>
+        </span>
+        {battery && <span>電池 {battery}</span>}
+        {rssi && <span>電波 {rssi}</span>}
+      </p>
+    </div>
+  );
+}
+
+// ---- MobileSelectionBar.tsx を統合（ファイル数削減・機能は同じ） ----
+/**
+ * v1.1.5 モバイル版の選択デバイス操作バー（画面下部に固定）
+ *
+ * 1台以上選択されているときだけ表示する。セーフエリアを考慮し、
+ * スマートフォンのシステム操作領域と重ならないようにする。
+ * 月次CSVは「選択した機器だけ」を対象に、既存の取得設定画面へ引き継ぐ。
+ */
+export function MobileSelectionBar({
+  selectedCount,
+  workCount,
+  onOpenCsv,
+  onClear,
+}: {
+  selectedCount: number;
+  /** 月次CSVの対象になる台数（親機・無効を除く） */
+  workCount: number;
+  onOpenCsv: () => void;
+  onClear: () => void;
+}) {
+  if (selectedCount === 0) return null;
+
+  return (
+    <div
+      className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 px-3 pt-2 backdrop-blur md:hidden"
+      style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)' }}
+    >
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0">
+          <p className="text-[13px] font-bold text-ink">
+            <span className="num">{selectedCount}</span>台選択中
+          </p>
+          <p className="text-[10.5px] leading-tight text-ink-mute">
+            {workCount > 0 ? `CSV対象 ${workCount}台` : 'CSV対象なし（親機・無効）'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClear}
+          className="ml-auto flex h-11 shrink-0 items-center rounded-lg px-2.5 text-[12px] font-semibold text-ink-soft"
+        >
+          解除
+        </button>
+        <button
+          type="button"
+          className="btn-primary h-11 min-w-0 flex-1 text-[14px]"
+          disabled={workCount === 0}
+          onClick={onOpenCsv}
+        >
+          月次CSVを取得
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---- ObservationDataTable.tsx を統合（ファイル数削減・機能は同じ） ----
+/**
+ * v1.1.2 取得データの一覧表示
+ * グラフの下に、取得した時点を新しい順に表示する（表示上限あり・元データは保持）。
+ */
+
+export function ObservationDataTable({
+  points,
+  channels,
+  limit = 300,
+}: {
+  points: MonthlyPoint[];
+  channels: Array<{ label: string; unit: string }>;
+  limit?: number;
+}) {
+  if (points.length === 0) {
+    return <p className="py-8 text-center text-[12px] text-ink-mute">表示できる観測データがありません。</p>;
+  }
+
+  const rows = [...points].reverse().slice(0, limit);
+
+  return (
+    <div>
+      <div className="max-h-[420px] overflow-y-auto rounded border border-line bg-white">
+        <table className="w-full min-w-[520px] text-left">
+          <thead className="sticky top-0 bg-paper">
+            <tr className="border-b border-line">
+              <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">観測日時</th>
+              {channels.map((channel, index) => (
+                <th
+                  key={`th-${index}`}
+                  className="px-3 py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute"
+                >
+                  CH{index + 1} {channel.label}
+                  {channel.unit ? ` (${channel.unit})` : ''}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((point) => (
+              <tr key={point.t} className="border-b border-line/50 last:border-0">
+                <td className="num px-3 py-1.5 text-[11.5px] text-ink-soft">{fullTimeLabel(point.t)}</td>
+                {channels.map((_channel, index) => {
+                  const value = point.values[index];
+                  return (
+                    <td key={`td-${index}`} className="num px-3 py-1.5 text-right text-[11.5px] text-ink">
+                      {value === null || value === undefined || value === '' ? '—' : value}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-[10.5px] text-ink-mute">
+        全 {points.length.toLocaleString('ja-JP')} 件のうち、最新 {rows.length.toLocaleString('ja-JP')} 件を表示しています。
+        CSV出力は間引きせず全件を出力します。
+      </p>
+    </div>
+  );
+}
+
+// ---- periodFetch.ts を統合（ファイル数削減・機能は同じ） ----
+/**
+ * v1.1.2 任意期間の観測データ取得（ホーム画面用）
+ *
+ * 既存の /api/monthly/chunk（T&D API の /devices/data をサーバー側で呼ぶ）を
+ * そのまま使い、7日以下の区間に分割して取得する。新しいAPIは追加しない。
+ *
+ * - 分割・重複除去・欠測判定は月次CSVと同じ関数（planChunks / mergeMonthlyPoints）を使う
+ * - 描画用の間引きは行わない（グラフ側で間引く）。CSV出力用の元データは全件保持する
+ */
+
+
+export interface PeriodFetchInput {
+  serial: string;
+  from: number;
+  to: number;
+  /** 記録間隔（秒）。null = 未設定（欠測を算定しない） */
+  intervalSeconds: number | null;
+  onProgress?: (done: number, total: number) => void;
+}
+
+export interface PeriodFetchResult {
+  points: MonthlyPoint[];
+  merge: MergeOutcome;
+  chunks: number;
+  /** API件数上限により途中終了した区間の数 */
+  truncatedChunks: number;
+  from: number;
+  to: number;
+}
+
+export async function fetchPeriodPoints(input: PeriodFetchInput): Promise<PeriodFetchResult> {
+  const plans = planChunks(input.from, input.to);
+  const collected: MonthlyPoint[] = [];
+  let truncatedChunks = 0;
+
+  for (const plan of plans) {
+    input.onProgress?.(plan.index, plans.length);
+    const response = await api.monthlyChunk({ serial: input.serial, from: plan.from, to: plan.to });
+    if (!response.complete) truncatedChunks += 1;
+    for (const row of response.rows) collected.push({ t: row.t, values: row.values });
+  }
+  input.onProgress?.(plans.length, plans.length);
+
+  const merge = mergeMonthlyPoints(collected, input.from, input.to, input.intervalSeconds);
+  return {
+    points: merge.points,
+    merge,
+    chunks: plans.length,
+    truncatedChunks,
+    from: input.from,
+    to: input.to,
+  };
 }

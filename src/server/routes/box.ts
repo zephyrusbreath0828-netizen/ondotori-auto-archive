@@ -19,7 +19,7 @@ import {
   type BoxConnectionRecord,
   type BoxTestResult,
   type BoxTestStep,
-} from '../lib/box/connection.js';
+} from '../lib/box/oauth.js';
 import {
   BoxApiError,
   deleteBoxFile,
@@ -44,7 +44,7 @@ import {
   verifyStateCookie,
 } from '../lib/box/oauth.js';
 import { resolveTokenStore, StoreError, withLock, type TokenStore } from '../lib/box/store.js';
-import { buildTestCsv, timestampedTestFileName, type TestCsv } from '../lib/box/testCsv.js';
+import { buildTestCsv, timestampedTestFileName, type TestCsv } from '../lib/box/client.js';
 
 /**
  * v1.2.0: Box OAuth 2.0 連携（接続・状態・フォルダ選択・テストCSV保存）。

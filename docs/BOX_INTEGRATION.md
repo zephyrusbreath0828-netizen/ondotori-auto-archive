@@ -42,9 +42,9 @@ Vercel Cron / Functions は増やしていません（`api/index.ts` の 1 関�
 api/index.ts ─ src/server/router.ts ─ routes/box.ts
    │                                    │
    │                                    ├─ lib/box/oauth.ts      state・PKCE・token/revoke
-   │                                    ├─ lib/box/connection.ts 接続レコード＋ロック＋自動更新
+   │                                    ├─ lib/box/oauth.ts 接続レコード＋ロック＋自動更新
    │                                    ├─ lib/box/client.ts     Box REST 呼び出し
-   │                                    ├─ lib/box/testCsv.ts    接続テスト用の架空CSV
+   │                                    ├─ lib/box/client.ts    接続テスト用の架空CSV
    │                                    └─ lib/box/store.ts      Upstash Redis REST（暗号文を保存）
    ▼
 Box API (api.box.com / upload.box.com)      Upstash Redis (Free)

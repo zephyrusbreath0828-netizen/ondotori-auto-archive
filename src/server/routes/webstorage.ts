@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { fail, ok } from '../lib/http.js';
 import { requireSession } from '../lib/auth.js';
-import { normaliseSerial, parseObservationInput } from '../lib/validate.js';
+import { normaliseSerial, parseObservationInput } from '../lib/http.js';
 import { readCredentials, wsRequest, WebStorageError } from '../lib/webstorage.js';
 
 /* ===== 接続テスト（v0.1.2 から移植。ロジックは変更なし） ===== */

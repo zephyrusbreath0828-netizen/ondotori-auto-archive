@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { fail, ok } from '../lib/http.js';
 import { requireSession } from '../lib/auth.js';
 import { isSupabaseConfigured, sbInsert, sbPatch, sbSelect, SupabaseError } from '../lib/supabase.js';
-import { normaliseSerial } from '../lib/validate.js';
+import { normaliseSerial } from '../lib/http.js';
 
 interface DeviceRow {
   id: string;

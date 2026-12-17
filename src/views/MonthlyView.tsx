@@ -23,7 +23,16 @@ const STATUS_TONE: Record<string, string> = {
   skipped: 'border-line bg-paper text-ink-mute',
 };
 
-export function MonthlyView({ onNavigate }: { onNavigate: (tab: TabKey) => void }) {
+export function MonthlyView({
+  onNavigate,
+  initialSerials = null,
+  onInitialConsumed,
+}: {
+  onNavigate: (tab: TabKey) => void;
+  /** ホームで選択した機器のシリアル番号（null = 指定なし = 従来どおり有効な全機器） */
+  initialSerials?: string[] | null;
+  onInitialConsumed?: () => void;
+}) {
   const now = new Date();
   const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const [year, setYear] = useState(prev.getFullYear());
@@ -34,13 +43,34 @@ export function MonthlyView({ onNavigate }: { onNavigate: (tab: TabKey) => void 
   const [job, setJob] = useState<JobSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [progressNote, setProgressNote] = useState<string | null>(null);
+  const [scopeNote, setScopeNote] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
       try {
         const result = await api.devices();
         setDevices(result.devices);
-        setSelected(result.devices.filter((device) => device.enabled).map((device) => device.id));
+        const allEnabled = result.devices.filter((device) => device.enabled).map((device) => device.id);
+        const wanted = (initialSerials ?? []).map((serial) => serial.trim().toUpperCase()).filter(Boolean);
+        if (wanted.length === 0) {
+          setSelected(allEnabled);
+          setScopeNote(null);
+        } else {
+          const matched = result.devices.filter((device) => wanted.includes(device.serialNumber.toUpperCase()));
+          const runnable = matched.filter((device) => device.enabled);
+          if (matched.length === 0) {
+            setSelected(allEnabled);
+            setScopeNote(
+              'ホームで選択した機器が、この画面の機器一覧（データベースの登録機器）に見つかりませんでした。有効な全機器を対象にしています。',
+            );
+          } else {
+            setSelected(runnable.map((device) => device.id));
+            setScopeNote(
+              `ホームで選択した${wanted.length}台のうち、この画面の機器一覧と一致した${runnable.length}台を対象にしています。対象を変えるときは下のチェックを操作してください。`,
+            );
+          }
+        }
+        onInitialConsumed?.();
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : '機器一覧の取得に失敗しました。');
       }
@@ -88,8 +118,11 @@ export function MonthlyView({ onNavigate }: { onNavigate: (tab: TabKey) => void 
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">月次データ取得</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
           年月を指定して、登録機器の観測データを取得します。取得済みのデータは重複登録せず、不足分だけを補完します。
+          ホームで機器を選択して「月次データ取得」を押すと、その機器だけを対象にします（選択がない場合は有効な全機器）。
         </p>
       </div>
+
+      {scopeNote && <Notice tone="info" title={scopeNote} />}
 
       {error && <Notice tone="error" title={error} />}
 

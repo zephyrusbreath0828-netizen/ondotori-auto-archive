@@ -9,6 +9,7 @@
 
   body {
     @apply bg-paper text-ink font-sans antialiased;
+    overflow-x: hidden;
     background-image: linear-gradient(to bottom, rgba(21, 24, 26, 0.035), transparent 240px);
     background-repeat: no-repeat;
   }

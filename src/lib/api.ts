@@ -62,11 +62,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 import type {
+  BoxCheckResponse,
+  BoxFoldersResponse,
+  BoxSelectFolderResponse,
+  BoxStatusResponse,
+  BoxTestUploadResponse,
   DashboardSummary,
+  DeviceStatusResponse,
   DeviceView,
   JobSummary,
   MonthRow,
+  MonthlyChunkResponse,
   ObservationResult,
+  RegisteredDevicesResponse,
   RowsPage,
   SessionInfo,
   TestResult,
@@ -121,12 +129,45 @@ export const api = {
     request<{ jobs: import('../types').JobView[]; lastFinished: import('../types').JobView | null }>(
       `/api/archive?action=jobs&limit=${limit}`,
     ),
+  /* ===== v1.1.0 ===== */
+  monthlyChunk: (input: { serial: string; from: number; to: number }) =>
+    request<MonthlyChunkResponse>('/api/monthly/chunk', { method: 'POST', body: JSON.stringify(input) }),
+
+  /* ===== v1.1.1: WebStorage 登録機器・稼働状態 ===== */
+  registeredDevices: () => request<RegisteredDevicesResponse>('/api/monthly/registered'),
+  deviceStatus: (serials: string[]) =>
+    request<DeviceStatusResponse>('/api/monthly/status', { method: 'POST', body: JSON.stringify({ serials }) }),
+
   rows: (input: { year: number; month: number; deviceId: string; offset?: number; limit?: number }) =>
     request<RowsPage>(
       `/api/archive?action=rows&year=${input.year}&month=${input.month}&deviceId=${encodeURIComponent(
         input.deviceId,
       )}&offset=${input.offset ?? 0}&limit=${input.limit ?? 2000}`,
     ),
+
+
+  /* ===== v1.2.0: Box 連携（認証情報はサーバー側のみ。ブラウザは状態だけを受け取る） ===== */
+  boxStatus: () => request<BoxStatusResponse>('/api/box/status'),
+  boxConnect: () =>
+    request<{ authorizeUrl: string }>('/api/box/connect', { method: 'POST', body: JSON.stringify({}) }),
+  boxDisconnect: () =>
+    request<{ disconnected: boolean; revoked: boolean }>('/api/box/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  boxCheck: () =>
+    request<BoxCheckResponse>('/api/box/check', { method: 'POST', body: JSON.stringify({}) }),
+  boxFolders: (folderId: string) =>
+    request<BoxFoldersResponse>(`/api/box/folders?folderId=${encodeURIComponent(folderId)}`),
+  boxSelectFolder: (folderId: string) =>
+    request<BoxSelectFolderResponse>('/api/box/folder', { method: 'POST', body: JSON.stringify({ folderId }) }),
+  boxTestUpload: () =>
+    request<BoxTestUploadResponse>('/api/box/test-upload', { method: 'POST', body: JSON.stringify({}) }),
+  boxDeleteTestFile: (fileId: string) =>
+    request<{ deleted: boolean; fileId: string }>('/api/box/test-file/delete', {
+      method: 'POST',
+      body: JSON.stringify({ fileId, confirm: true }),
+    }),
 };
 
 export type { MonthRow };

@@ -1,5 +1,7 @@
 /** 画面とAPIで共有する型定義 */
 
+import type { DeviceRole, SeriesId } from './lib/models';
+
 export interface EnvStatus {
   apiKey: boolean;
   loginId: boolean;
@@ -215,4 +217,296 @@ export interface RowsPage {
   limit: number;
   hasMore: boolean;
   rows: MonthRow[];
+}
+
+/* ===== v1.1.0: 月次CSV出力（データベース不使用） ===== */
+
+/** 表示名を編集できる測定チャンネル（番号・単位はAPI応答に従う） */
+export interface DeviceChannelName {
+  key: string;
+  label: string;
+  unit: string;
+}
+
+/** 子機と親機の関連付け（同じ子機に複数の親機を保持できる） */
+export interface ParentLink {
+  serial: string;
+  model: string;
+}
+
+export interface MonthlyDevice {
+  id: string;
+  serialNumber: string;
+  deviceName: string;
+  /** 型番（API の model 表記） */
+  model: string;
+  /** 分類（機種カタログから決まる。保存値は信用しない） */
+  series: SeriesId;
+  /** base = 親機（計測チャンネルなし） */
+  role: DeviceRole;
+  /** 設置グループ（WebStorage のグループ名に相当） */
+  location: string;
+  /** 親機との関連付け（複数可。移設・親機変更に対応） */
+  parents: ParentLink[];
+  /** 測定チャンネル（既定は機種、API応答があればそれに合わせる） */
+  channels: DeviceChannelName[];
+  /** 記録間隔（分）。null = 未設定（欠測件数を確定値として扱わない） */
+  intervalMinutes: number | null;
+  enabled: boolean;
+  /**
+   * v1.1.4: 通常表示（true）/ 通常非表示（false）。
+   * ホーム画面の初期表示に出すかどうかだけを決める。登録情報・診断履歴は削除しない。
+   * 全機器一斉診断の対象からは除外しない。未設定の既存データは true として扱う。
+   */
+  visibleByDefault: boolean;
+  /** 登録元: 初期候補 / 手動追加 / WebStorage から取得 */
+  source: 'initial' | 'manual' | 'api';
+  /** 最後に WebStorage の機器一覧へ反映した日時（未確認は null） */
+  lastSyncAt: string | null;
+  updatedAt: string;
+  /** 補足（別名・注意事項） */
+  note: string;
+}
+
+/* ===== v1.1.1: WebStorage 登録機器と稼働状態 ===== */
+
+export interface RegisteredDevice {
+  serial: string;
+  model: string;
+  name: string;
+  groupName: string;
+  /** 現在値の最終測定時刻（UNIX秒） */
+  unixtime: number | null;
+  battery: string | null;
+  rssi: string | null;
+  channels: Array<{ num: string; name: string; unit: string }>;
+  /** 親機情報（API の baseunit）。同じ子機が複数の親機配下にある場合は複数 */
+  parents: ParentLink[];
+}
+
+export interface RegisteredDevicesResponse {
+  devices: RegisteredDevice[];
+  fetchedAt: number;
+  total: number;
+}
+
+export interface DeviceStatusItem {
+  serial: string;
+  /** WebStorage に登録が見つかったか */
+  found: boolean;
+  apiModel: string | null;
+  apiName: string | null;
+  groupName: string | null;
+  /** 現在値の最終測定時刻（UNIX秒） */
+  currentAt: number | null;
+  /** 記録データの最終日時（UNIX秒） */
+  recordAt: number | null;
+  /** 直近データの件数（最大300件） */
+  recordCount: number | null;
+  /** 直近データの間隔から推定した記録間隔（秒） */
+  estimatedIntervalSeconds: number | null;
+  battery: string | null;
+  /** 直近データの最後の測定値（チャンネル順。E0〜E3 は通信エラー扱い） */
+  lastValues: Array<string | null>;
+  /** false = この機種は履歴データ（/devices/data）の対象外 */
+  recordSupported: boolean;
+  /** 個別の取得失敗理由（取得できた場合は null） */
+  error: string | null;
+}
+
+export interface DeviceStatusResponse {
+  checkedAt: number;
+  items: DeviceStatusItem[];
+}
+
+export type DeviceHealth = 'normal' | 'delayed' | 'error' | 'stopped' | 'unknown';
+
+export interface MonthlyPointDto {
+  /** UNIX秒 */
+  t: number;
+  /** チャンネル順の測定値（APIの ch1..chN を配列化。E0〜E3 は null） */
+  values: Array<string | null>;
+}
+
+export interface MonthlyChunkResponse {
+  serial: string;
+  from: number;
+  to: number;
+  rows: MonthlyPointDto[];
+  count: number;
+  /** サーバーが内部で何回APIを呼んだか */
+  pages: number;
+  /** false = API件数上限により取得が途中終了（欠測とは別物） */
+  complete: boolean;
+  firstAt: number | null;
+  lastAt: number | null;
+}
+
+export type MonthlyStatus = 'ok' | 'partial' | 'failed';
+
+/* ===== v1.1.3: 手動診断 ===== */
+
+/** API接続状態（成功／失敗／未確認） */
+export type DiagnosisApiState = 'ok' | 'fail' | 'unknown';
+
+/** 観測データ取得可否 */
+export type DiagnosisDataState = 'ok' | 'past' | 'none' | 'fail' | 'unsupported' | 'unknown';
+
+/** 診断時にAPIから取得した内容（機密情報は含まない） */
+export interface DiagnosisDetail {
+  found: boolean;
+  currentAt: number | null;
+  recordAt: number | null;
+  recordCount: number | null;
+  battery: string | null;
+  intervalSeconds: number | null;
+  intervalBasis: 'setting' | 'estimated' | 'none';
+  lastValues: Array<string | null>;
+  recordSupported: boolean;
+}
+
+/** 1台分の診断結果（localStorage に保存する前回診断結果） */
+export interface DiagnosisRecord {
+  serial: string;
+  /** 最終診断日時（UNIX秒） */
+  lastDiagnosedAt: number;
+  api: DiagnosisApiState;
+  health: DeviceHealth;
+  data: DiagnosisDataState;
+  errorKind: string | null;
+  errorMessage: string | null;
+  healthReason: string;
+  dataMessage: string;
+  detail: DiagnosisDetail | null;
+}
+
+export interface DeviceMonthResult {
+  deviceId: string;
+  serialNumber: string;
+  deviceName: string;
+  model: string;
+  year: number;
+  month: number;
+  status: MonthlyStatus;
+  message: string;
+  chunks: number;
+  truncatedChunks: number;
+  records: number;
+  duplicates: number;
+  /** null = 記録間隔が未設定のため欠測を算定していない */
+  missing: number | null;
+  /** null = 記録間隔が未設定 */
+  theoretical: number | null;
+  /** null = 記録間隔が未設定 */
+  gapCount: number | null;
+  errorValues: number;
+  firstAt: number | null;
+  lastAt: number | null;
+  fileName: string;
+  /** 取得に失敗した場合は null（不完全なデータを完全版として扱わない） */
+  csv: string | null;
+}
+
+/* ===== v1.2.0: Box 連携 ===== */
+
+export type BoxConnectionState = 'connected' | 'disconnected' | 'expired' | 'error' | 'insufficient';
+
+export interface BoxTestStepView {
+  id: string;
+  label: string;
+  status: 'ok' | 'fail' | 'skip';
+  message: string;
+}
+
+export interface BoxAccountView {
+  id: string;
+  name: string;
+  login: string;
+}
+
+export interface BoxFolderRef {
+  id: string;
+  name: string;
+}
+
+export interface BoxBackupView {
+  at: number;
+  ok: boolean;
+  kind: 'test';
+  fileName: string;
+  fileId: string | null;
+  bytes: number;
+  message: string;
+}
+
+export interface BoxTestView {
+  at: number;
+  ok: boolean;
+  fileName: string;
+  fileId: string | null;
+  sha1: string | null;
+  bytes: number | null;
+  message: string;
+  steps: BoxTestStepView[];
+}
+
+export interface BoxErrorView {
+  code: string;
+  message: string;
+  at: number;
+}
+
+export interface BoxConnectionView {
+  state: BoxConnectionState;
+  account: BoxAccountView | null;
+  connectedAt: number | null;
+  lastAuthAt: number | null;
+  lastCheckedAt: number | null;
+  folder: BoxFolderRef | null;
+  lastBackup: BoxBackupView | null;
+  lastTest: BoxTestView | null;
+  lastError: BoxErrorView | null;
+}
+
+export interface BoxStatusResponse {
+  configured: boolean;
+  missing: string[];
+  problems: string[];
+  storage: 'upstash' | 'file' | null;
+  suggestedRedirectUri: string | null;
+  connection: BoxConnectionView;
+}
+
+export interface BoxFolderInfoView {
+  id: string;
+  name: string;
+  parentId: string | null;
+  canUpload: boolean | null;
+}
+
+export interface BoxFoldersResponse {
+  folder: BoxFolderInfoView;
+  parentId: string | null;
+  folders: BoxFolderRef[];
+  fetchedAt: number;
+}
+
+export interface BoxSelectFolderResponse {
+  folder: BoxFolderRef | null;
+  canUpload: boolean | null;
+}
+
+export interface BoxTestUploadResponse {
+  at: number;
+  ok: boolean;
+  message: string;
+  fileName: string;
+  fileId: string | null;
+  sha1: string | null;
+  bytes: number | null;
+  steps: BoxTestStepView[];
+}
+
+export interface BoxCheckResponse {
+  connection: BoxConnectionView;
 }

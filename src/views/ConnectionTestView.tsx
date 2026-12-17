@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { api, ApiClientError } from '../lib/api';
 import { buildObservationCsv, csvFileName, downloadCsv } from '../lib/csv';
 import { localInputToUnix, toLocalInputValue } from '../lib/format';
-import type { ApiErrorPayload, AppStatus, ObservationResult, TestResult } from '../types';
+import type { ApiErrorPayload, AppStatus, MonthlyDevice, ObservationResult, TestResult } from '../types';
 import { DeviceForm } from '../components/DeviceForm';
 import { Notice } from '../components/Notice';
 import { ObservationTable } from '../components/ObservationTable';
 import { StatusPanel } from '../components/StatusPanel';
 import type { TabKey } from '../components/Tabs';
+import { deviceOptionLabel, loadDevices } from '../lib/deviceStore';
+import { groupDevicesBySeries } from '../lib/seriesResolve';
 
 const SERIAL_PATTERN = /^[0-9A-Z]{8}$/;
 
@@ -33,13 +35,30 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
   const [ch2Name, setCh2Name] = useState('');
   const [from, setFrom] = useState(() => toLocalInputValue(new Date(Date.now() - 24 * 3600 * 1000)));
   const [to, setTo] = useState(() => toLocalInputValue(new Date()));
+  const [deviceOptions] = useState<MonthlyDevice[]>(() => loadDevices());
 
   const busy = status === 'testing' || status === 'fetching';
+  const pickedSerial = deviceOptions.some((device) => device.serialNumber === serial.trim().toUpperCase())
+    ? serial.trim().toUpperCase()
+    : '';
+
+  const pickDevice = (value: string) => {
+    const device = deviceOptions.find((item) => item.id === value);
+    if (!device) {
+      setSerial('');
+      return;
+    }
+    setSerial(device.serialNumber);
+    setDeviceName((current) => current || device.deviceName);
+    setLocation((current) => current || device.location);
+    setCh1Name((current) => current || device.channels[0]?.label || '');
+    setCh2Name((current) => current || device.channels[1]?.label || '');
+  };
 
   const validateSerial = (): string | null => {
     const value = serial.trim().toUpperCase();
     if (!SERIAL_PATTERN.test(value)) {
-      setError({ kind: 'validation', message: 'シリアル番号は8文字の英数字で入力してください（例: 52120001）。' });
+      setError({ kind: 'validation', message: 'シリアル番号は8文字の英数字で入力してください（例: 5234177B）。' });
       return null;
     }
     return value;
@@ -120,7 +139,7 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">接続テスト</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
-          公式API経由で TR-71wb の観測データを取得します。値は実データのみを表示し、欠損値は補完しません。
+          公式API経由で TR7シリーズ（TR-71wb / TR-71nw / TR-72wb）の観測データを取得します。値は実データのみを表示し、欠損値は補完しません。
         </p>
       </div>
 
@@ -139,7 +158,7 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
 
       {registered && (
         <Notice tone="success" title="機器を登録しました">
-          登録内容は「機器管理」から編集できます。毎月1日の自動取得の対象になります。
+          登録内容は「機器管理」から編集できます。
           <button type="button" className="ml-2 underline" onClick={() => onNavigate('devices')}>
             機器管理を開く
           </button>
@@ -159,6 +178,33 @@ export function ConnectionTestView({ onNavigate }: { onNavigate: (tab: TabKey) =
           </button>
         </Notice>
       )}
+
+      <div className="card px-5 py-4">
+        <label htmlFor="device-pick" className="label">登録機器から選ぶ</label>
+        <select
+          id="device-pick"
+          className="input px-2"
+          value={deviceOptions.find((device) => device.serialNumber === pickedSerial)?.id ?? ''}
+          onChange={(event) => pickDevice(event.target.value)}
+          disabled={deviceOptions.length === 0 || busy}
+        >
+          <option value="">
+            {deviceOptions.length === 0 ? '登録機器がありません（下の欄に直接入力）' : '選択するとシリアル番号が入ります'}
+          </option>
+          {groupDevicesBySeries(deviceOptions).map((group) => (
+            <optgroup key={group.id} label={`${group.label}（${group.devices.length}台）`}>
+              {group.devices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {deviceOptionLabel(device)}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <p className="mt-1 text-[10.5px] text-ink-mute">
+          登録のない機器を調べる場合は、下の「シリアル番号」欄に直接入力してください。
+        </p>
+      </div>
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,392px)_1fr]">
         <DeviceForm

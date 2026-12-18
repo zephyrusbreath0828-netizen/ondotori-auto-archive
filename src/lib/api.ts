@@ -62,6 +62,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 import type {
+  BackupRunResponse,
+  BackupSettingsSaveResponse,
+  BackupStatusResponse,
+  BackupVerifyResponse,
   BoxCheckResponse,
   BoxFoldersResponse,
   BoxSelectFolderResponse,
@@ -168,6 +172,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ fileId, confirm: true }),
     }),
+
+  /* ===== v1.3.0: 自動バックアップ（Supabaseを使わず Box へ直接保存） ===== */
+  backupStatus: () => request<BackupStatusResponse>('/api/backup/status'),
+  backupSaveSettings: (input: {
+    enabled?: boolean;
+    intervalHours?: number;
+    overlapHours?: number;
+    initialLookbackHours?: number;
+    devices?: Array<{ serial: string; name?: string; enabled?: boolean; intervalHours?: number | null }>;
+  }) => request<BackupSettingsSaveResponse>('/api/backup/settings', { method: 'POST', body: JSON.stringify(input) }),
+  backupRun: () => request<BackupRunResponse>('/api/backup/run', { method: 'POST', body: JSON.stringify({}) }),
+  backupRetry: () => request<BackupRunResponse>('/api/backup/retry', { method: 'POST', body: JSON.stringify({}) }),
+  backupVerify: (date?: string) =>
+    request<BackupVerifyResponse>('/api/backup/verify', { method: 'POST', body: JSON.stringify(date ? { date } : {}) }),
 };
 
 export type { MonthRow };

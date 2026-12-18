@@ -186,11 +186,12 @@ export interface BoxUploadResult {
 export async function uploadBoxFile(
   env: BoxEnv,
   store: TokenStore,
-  input: { folderId: string; fileName: string; content: string; contentType: string },
+  input: { folderId: string; fileName: string; content: string | Buffer; contentType: string },
 ): Promise<BoxUploadResult> {
   const form = new FormData();
   form.append('attributes', JSON.stringify({ name: input.fileName, parent: { id: input.folderId } }));
-  form.append('file', new Blob([input.content], { type: input.contentType }), input.fileName);
+  const blobBody = typeof input.content === 'string' ? input.content : new Uint8Array(input.content);
+  form.append('file', new Blob([blobBody], { type: input.contentType }), input.fileName);
   const response = await boxFetch(env, store, 'POST', '/api/2.0/files/content', { upload: true, body: form, timeoutMs: 60000 });
   const json = (await response.json()) as {
     entries?: Array<{ id?: unknown; name?: unknown; sha1?: unknown; size?: unknown }>;
@@ -222,6 +223,78 @@ export async function downloadBoxFile(
 
 export async function deleteBoxFile(env: BoxEnv, store: TokenStore, fileId: string): Promise<void> {
   await boxFetch(env, store, 'DELETE', `/2.0/files/${encodeURIComponent(fileId)}`, { query: { fields: 'id,name' } });
+}
+
+/* ---- v1.3.0: 日次バックアップ用（ファイル一覧・新バージョンの保存） ---- */
+
+export interface BoxFileEntry {
+  id: string;
+  name: string;
+  sha1: string;
+  size: number;
+}
+
+/** 指定フォルダ直下のファイル一覧（1000件ずつ、最大20ページ）。フォルダは含めない */
+export async function listBoxFiles(env: BoxEnv, store: TokenStore, folderId: string): Promise<BoxFileEntry[]> {
+  const files: BoxFileEntry[] = [];
+  let offset = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const response = await boxFetch(env, store, 'GET', `/2.0/folders/${encodeURIComponent(folderId)}/items`, {
+      query: { fields: 'id,type,name,sha1,size', limit: '1000', offset: String(offset) },
+    });
+    const json = (await response.json()) as {
+      entries?: Array<{ id?: unknown; type?: unknown; name?: unknown; sha1?: unknown; size?: unknown }>;
+      total_count?: unknown;
+    };
+    const entries = Array.isArray(json.entries) ? json.entries : [];
+    for (const entry of entries) {
+      if (entry.type === 'file') {
+        files.push({
+          id: String(entry.id ?? ''),
+          name: String(entry.name ?? ''),
+          sha1: String(entry.sha1 ?? ''),
+          size: typeof entry.size === 'number' ? entry.size : 0,
+        });
+      }
+    }
+    offset += entries.length;
+    const total = typeof json.total_count === 'number' ? json.total_count : offset;
+    if (entries.length === 0 || offset >= total) break;
+  }
+  return files;
+}
+
+/**
+ * 既存ファイルの新しいバージョンとしてアップロードする（Box は過去のバージョンを保持する）。
+ * 同名の新規作成と違い 409 にならない。attributes は file より先に付ける（Box の仕様）。
+ */
+export async function uploadBoxFileVersion(
+  env: BoxEnv,
+  store: TokenStore,
+  input: { fileId: string; fileName: string; content: Buffer | string; contentType: string },
+): Promise<BoxUploadResult> {
+  const form = new FormData();
+  form.append('attributes', JSON.stringify({ name: input.fileName }));
+  const blobBody = typeof input.content === 'string' ? input.content : new Uint8Array(input.content);
+  form.append('file', new Blob([blobBody], { type: input.contentType }), input.fileName);
+  const response = await boxFetch(env, store, 'POST', `/api/2.0/files/${encodeURIComponent(input.fileId)}/content`, {
+    upload: true,
+    body: form,
+    timeoutMs: 60000,
+  });
+  const json = (await response.json()) as {
+    entries?: Array<{ id?: unknown; name?: unknown; sha1?: unknown; size?: unknown }>;
+  };
+  const entry = Array.isArray(json.entries) ? json.entries[0] : undefined;
+  if (!entry || entry.id === undefined) {
+    throw new BoxApiError(502, 'upload_no_entry', 'Boxからアップロード結果（ファイルID）が返りませんでした。');
+  }
+  return {
+    id: String(entry.id),
+    name: String(entry.name ?? input.fileName),
+    sha1: String(entry.sha1 ?? ''),
+    size: typeof entry.size === 'number' ? entry.size : 0,
+  };
 }
 
 export { BoxConnectionError };

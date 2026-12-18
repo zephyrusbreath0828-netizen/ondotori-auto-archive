@@ -3,6 +3,9 @@ import { api, ApiClientError } from '../lib/api';
 import { formatEpochJst } from '../lib/format';
 import { Notice } from '../components/Notice';
 import type {
+  BackupRunResponse,
+  BackupStatusResponse,
+  BackupVerifyResponse,
   BoxConnectionView,
   BoxFolderRef,
   BoxFoldersResponse,
@@ -49,12 +52,6 @@ const STEP_BADGE: Record<BoxTestStepView['status'], { label: string; className: 
   skip: { label: '未実行', className: 'border-line bg-paper text-ink-mute' },
 };
 
-const FUTURE_FEATURES: Array<{ title: string; body: string }> = [
-  { title: '日次自動バックアップ', body: 'T&D WebStorage の観測データを毎日1回取得し、機器ごとの日次CSVとして Box へ保存します（一定期間の重複取得で欠測を補完）。' },
-  { title: '月次CSVの自動生成', body: '日次CSVを統合し、重複を除いて観測日時順に並べた月次CSVを作成して Box へ保存します。元の日次CSVは削除しません。' },
-  { title: '既存Excelの月次更新', body: 'Box上の既存Excelの対象月シート（例: 1101-1130）へ日別の最高・最低・平均を反映します。テスト用コピーで検証が終わるまで本番更新は無効です。' },
-  { title: '古いバックアップの整理', body: '保存期間を過ぎたバックアップの一覧を表示し、利用者の確認後に整理します。' },
-];
 
 type NoticeState = { tone: 'success' | 'error' | 'info'; text: string };
 type Busy = null | 'connect' | 'check' | 'disconnect' | 'select' | 'test' | 'delete';
@@ -313,11 +310,11 @@ export function BoxView() {
         <div>
           <h1 className="text-[20px] font-bold leading-tight tracking-tightest text-ink md:text-[22px]">Box連携</h1>
           <p className="mt-1 max-w-[760px] text-[12px] leading-relaxed text-ink-mute">
-            Box OAuth 2.0 で接続し、バックアップ先フォルダの選択とテストCSVの保存・検証を行います。日次バックアップなどの自動実行は
-            このバージョンでは有効にしていません。トークンはサーバー側で暗号化して保存し、この画面には表示しません。
+            Box OAuth 2.0 で接続し、バックアップ先フォルダの選択、テストCSVの保存・検証、日次自動バックアップ（Supabase を使わず Box へ直接保存・初期状態は無効）の設定と実行を行います。
+            トークンはサーバー側で暗号化して保存し、この画面には表示しません。
           </p>
         </div>
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.2.0</span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.3.0</span>
       </div>
 
       {notice && <Notice tone={notice.tone} title={notice.text} />}
@@ -713,35 +710,419 @@ export function BoxView() {
         </div>
       </section>
 
-      {/* 04 今後の機能（設計のみ） */}
-      <section className="card">
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
-          <div className="flex items-baseline gap-2">
-            <span className="font-mono text-[10px] font-bold text-accent">04</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">今後の機能（設計のみ・未有効）</h2>
-          </div>
-          <span className="rounded-full border border-line bg-paper px-2.5 py-1 text-[10.5px] font-semibold text-ink-mute">自動実行は停止中</span>
-        </header>
-        <div className="space-y-3 px-4 py-4 md:px-5">
-          <p className="text-[12px] leading-relaxed text-ink-soft">
-            次の機能は v1.2.0 では設計のみで、本番の自動実行は開始していません（Vercel Cron も追加していません）。
-          </p>
-          <ul className="grid gap-2.5 sm:grid-cols-2">
-            {FUTURE_FEATURES.map((feature) => (
-              <li key={feature.title} className="rounded-md border border-line bg-paper/40 px-3 py-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-[12.5px] font-bold text-ink">{feature.title}</h3>
-                  <span className="rounded-full border border-line bg-white px-2 py-[2px] text-[10px] font-semibold text-ink-mute">設計のみ</span>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">{feature.body}</p>
-              </li>
-            ))}
-          </ul>
-          <p className="text-[10.5px] leading-relaxed text-ink-mute">
-            日次バックアップ・月次CSV・Excel更新の設計内容（重複取得による欠測補完、重複排除、版の競合確認、テスト用コピーでの検証など）は、リポジトリの docs/BOX_INTEGRATION.md に記載しています。
-          </p>
-        </div>
-      </section>
+      {/* 04 自動バックアップ（v1.3.0） */}
+      <AutoBackupSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
     </div>
+  );
+}
+
+/* ============================================================================
+ * v1.3.0: 自動バックアップ（日次で T&D WebStorage → Box へ直接保存）
+ * 初期状態は無効。有効化・保存先は Box連携（接続＋保存先フォルダ）が前提。
+ * ========================================================================== */
+
+const INTERVAL_OPTIONS = [24, 12, 6, 3, 1];
+const OVERLAP_OPTIONS = [24, 48, 72, 168];
+const RUN_STATUS_BADGE: Record<string, { label: string; className: string }> = {
+  success: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  partial: { label: '一部成功', className: 'border-warn/40 bg-warn/[0.08] text-warn' },
+  failed: { label: '失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+  skipped: { label: 'スキップ', className: 'border-line bg-paper text-ink-mute' },
+};
+
+interface TargetDraft {
+  serial: string;
+  name: string;
+  enabled: boolean;
+  intervalHours: number | null;
+}
+
+function timeText(ms: number | null | undefined): string {
+  return ms ? formatEpochJst(ms) : '—';
+}
+
+function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
+  const [data, setData] = useState<BackupStatusResponse | null>(null);
+  const [registered, setRegistered] = useState<Array<{ serial: string; name: string }>>([]);
+  const [targets, setTargets] = useState<TargetDraft[]>([]);
+  const [intervalHours, setIntervalHours] = useState(24);
+  const [overlapHours, setOverlapHours] = useState(48);
+  const [busy, setBusy] = useState<null | 'load' | 'save' | 'enable' | 'disable' | 'run' | 'retry' | 'verify'>(null);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [runResult, setRunResult] = useState<BackupRunResponse | null>(null);
+  const [verifyResult, setVerifyResult] = useState<BackupVerifyResponse | null>(null);
+
+  const messageOf = (caught: unknown, fallback: string): string =>
+    caught instanceof ApiClientError ? `${caught.message}${caught.hint ? `（${caught.hint}）` : ''}` : fallback;
+
+  const applyStatus = useCallback((status: BackupStatusResponse, extra: Array<{ serial: string; name: string }>) => {
+    setData(status);
+    setIntervalHours(status.settings.intervalHours);
+    setOverlapHours(status.settings.overlapHours);
+    const base: TargetDraft[] = status.settings.devices.map((d) => ({ ...d }));
+    for (const item of extra) {
+      if (!base.some((b) => b.serial === item.serial)) {
+        base.push({ serial: item.serial, name: item.name || item.serial, enabled: false, intervalHours: null });
+      }
+    }
+    setTargets(base);
+  }, []);
+
+  const load = useCallback(async () => {
+    setBusy('load');
+    setError(null);
+    try {
+      const status = await api.backupStatus();
+      let list: Array<{ serial: string; name: string }> = [];
+      try {
+        const regs = await api.registeredDevices();
+        list = regs.devices.map((d) => ({ serial: d.serial, name: d.name || d.serial }));
+        setRegistered(list);
+      } catch {
+        /* WebStorage 未設定・レート制限時は、保存済みの対象機器だけを表示する */
+      }
+      applyStatus(status, list);
+    } catch (caught) {
+      setError(messageOf(caught, '自動バックアップの状態を取得できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  }, [applyStatus]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const payload = () => ({
+    intervalHours,
+    overlapHours,
+    devices: targets.map((t) => ({ serial: t.serial, name: t.name, enabled: t.enabled, intervalHours: t.intervalHours })),
+  });
+
+  const saveSettings = async (mode: 'save' | 'enable' | 'disable') => {
+    setBusy(mode);
+    setError(null);
+    setNotice(null);
+    try {
+      const body = mode === 'enable' ? { ...payload(), enabled: true } : mode === 'disable' ? { ...payload(), enabled: false } : payload();
+      await api.backupSaveSettings(body);
+      setNotice({
+        tone: 'success',
+        text: mode === 'enable' ? '自動バックアップを有効にしました。' : mode === 'disable' ? '自動バックアップを無効にしました。' : '設定を保存しました。',
+      });
+      const status = await api.backupStatus();
+      applyStatus(status, registered);
+    } catch (caught) {
+      setError(messageOf(caught, '設定を保存できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runNow = async (kind: 'run' | 'retry') => {
+    setBusy(kind);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = kind === 'run' ? await api.backupRun() : await api.backupRetry();
+      setRunResult(result);
+      setNotice({
+        tone: result.status === 'success' ? 'success' : result.status === 'failed' ? 'error' : 'info',
+        text: result.needsResume && result.chained ? `${result.message}（続きは自動で再開します）` : result.message,
+      });
+      const status = await api.backupStatus();
+      applyStatus(status, registered);
+    } catch (caught) {
+      setError(messageOf(caught, 'バックアップを実行できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const verifyNow = async () => {
+    setBusy('verify');
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.backupVerify();
+      setVerifyResult(result);
+      setNotice({
+        tone: result.checked === 0 ? 'info' : result.failed === 0 ? 'success' : 'error',
+        text:
+          result.checked === 0
+            ? result.message ?? '確認できる保存済みファイルがまだありません。'
+            : `${result.checked}件を確認しました（一致 ${result.passed}件 / 不一致 ${result.failed}件）。`,
+      });
+    } catch (caught) {
+      setError(messageOf(caught, '保存状態を確認できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleTarget = (serial: string, enabled: boolean): void =>
+    setTargets((prev) => prev.map((t) => (t.serial === serial ? { ...t, enabled } : t)));
+  const changeTargetInterval = (serial: string, value: string): void =>
+    setTargets((prev) => prev.map((t) => (t.serial === serial ? { ...t, intervalHours: value === '' ? null : Number(value) } : t)));
+
+  const enabled = data?.settings.enabled ?? false;
+  const deviceStates = data?.devices ?? [];
+  const cron = data?.cron;
+
+  return (
+    <section className="card">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-mono text-[10px] font-bold text-accent">04</span>
+          <h2 className="text-[13px] font-bold tracking-tight text-ink">自動バックアップ</h2>
+        </div>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+            enabled ? 'border-ok/30 bg-ok/[0.07] text-ok' : 'border-line bg-paper text-ink-mute'
+          }`}
+        >
+          {enabled ? '有効' : '無効（初期状態）'}
+        </span>
+      </header>
+
+      <div className="space-y-4 px-4 py-4 md:px-5">
+        {error && (
+          <Notice tone="error" title="自動バックアップの操作を完了できませんでした">
+            <p>{error}</p>
+          </Notice>
+        )}
+        {notice && <Notice tone={notice.tone} title={notice.text} />}
+
+        {!data && busy === 'load' && <p className="text-[12px] text-ink-mute">読み込み中…</p>}
+
+        {data && !data.configured && (
+          <Notice tone="warning" title="自動バックアップの設定が完了していません" meta={data.missing}>
+            <p>
+              Box連携の環境変数（BOX_* / BOX_TOKEN_ENCRYPTION_KEY / Upstash Redis）が揃うと利用できます。値はこの画面には表示されません。
+            </p>
+            {data.problems.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {data.problems.map((problem) => (
+                  <li key={problem} className="text-[11.5px] leading-relaxed text-ink-soft">
+                    {problem}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Notice>
+        )}
+
+        {data?.corrupt && (
+          <Notice tone="warning" title="保存済みの設定・状態を読み取れませんでした">
+            <p>暗号化キー（BOX_TOKEN_ENCRYPTION_KEY）の変更などが原因です。設定を保存し直すと復旧します（Box側のファイルは削除しません）。</p>
+          </Notice>
+        )}
+
+        {data && (
+          <>
+            <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Row label="自動バックアップ" value={enabled ? '有効' : '無効'} />
+              <Row
+                label="保存先Boxフォルダ"
+                value={folder ? `${folder.name}（ID: ${folder.id}）` : '未選択（上の「バックアップ先フォルダ」で選択してください）'}
+              />
+              <Row label="対象機器" value={`${targets.filter((t) => t.enabled).length} 台`} />
+              <Row label="最終取得日時" value={timeText(data.lastFetchAt)} />
+              <Row label="最終バックアップ日時" value={timeText(data.lastBackupAt)} />
+              <Row
+                label="次回実行予定"
+                value={
+                  !enabled
+                    ? '無効のため実行しません'
+                    : data.nextRunAt
+                      ? timeText(data.nextRunAt)
+                      : `次の Cron（${cron?.scheduleLabel ?? '毎日 06:00 JST 頃'}）`
+                }
+              />
+              <Row label="保存済み件数" value={`${data.totals.savedRows.toLocaleString('ja-JP')} 件`} />
+              <Row label="訂正件数（変更履歴）" value={`${data.totals.correctedRows.toLocaleString('ja-JP')} 件`} />
+              <Row label="欠測件数（測定値が空の行）" value={`${data.totals.missingRows.toLocaleString('ja-JP')} 件`} />
+            </dl>
+
+            <div className="rounded-md border border-line bg-paper/40 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[12.5px] font-bold text-ink">エラー内容</h3>
+                {data.lastRunStatus && (
+                  <span className={`rounded-full border px-2 py-[2px] text-[10.5px] font-semibold ${(RUN_STATUS_BADGE[data.lastRunStatus] ?? RUN_STATUS_BADGE.skipped).className}`}>
+                    最終実行: {(RUN_STATUS_BADGE[data.lastRunStatus] ?? RUN_STATUS_BADGE.skipped).label}
+                    {data.lastRunAt ? `（${formatEpochJst(data.lastRunAt)}）` : ''}
+                  </span>
+                )}
+              </div>
+              {data.lastRunMessage && <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">{data.lastRunMessage}</p>}
+              {data.lastError ? (
+                <p className="mt-1 text-[11.5px] font-semibold text-err">
+                  {data.lastError.message}（{formatEpochJst(data.lastError.at)}）
+                </p>
+              ) : (
+                <p className="mt-1 text-[11.5px] text-ink-mute">記録されているエラーはありません。</p>
+              )}
+              {deviceStates.some((d) => d.failures.length > 0) && (
+                <ul className="mt-2 space-y-1.5">
+                  {deviceStates.flatMap((d) =>
+                    d.failures.map((f) => (
+                      <li key={`${d.serial}-${f.from}`} className="text-[11.5px] leading-relaxed text-ink-soft">
+                        <span className="font-mono text-[11px]">{d.serial}</span>（{d.name}）／失敗期間 {formatEpochJst(f.from * 1000)} 〜 {formatEpochJst(f.to * 1000)}／{f.message}（試行 {f.attempts} 回）
+                      </li>
+                    )),
+                  )}
+                </ul>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-primary min-h-11 px-3.5 text-[12.5px]" disabled={busy !== null} onClick={() => void runNow('run')}>
+                {busy === 'run' ? '実行中…' : '手動バックアップ実行'}
+              </button>
+              <button type="button" className="btn-secondary min-h-11 px-3.5 text-[12.5px]" disabled={busy !== null} onClick={() => void verifyNow()}>
+                {busy === 'verify' ? '確認中…' : '保存状態確認'}
+              </button>
+              <button type="button" className="btn-secondary min-h-11 px-3.5 text-[12.5px]" disabled={busy !== null} onClick={() => void runNow('retry')}>
+                {busy === 'retry' ? '再実行中…' : '失敗分の再実行'}
+              </button>
+              <button type="button" className="btn-ghost min-h-11 px-3.5 text-[12.5px]" disabled={busy !== null} onClick={() => void load()}>
+                状態を再読込
+              </button>
+            </div>
+
+            {/* 設定 */}
+            <div className="rounded-md border border-line px-3 py-3">
+              <h3 className="text-[12.5px] font-bold text-ink">取得設定と対象機器</h3>
+              <div className="mt-2 flex flex-wrap gap-4">
+                <label className="text-[11.5px] text-ink-soft">
+                  取得間隔（全体）:{' '}
+                  <select className="rounded border border-line bg-white px-2 py-1 text-[12px] text-ink" value={intervalHours} onChange={(event) => setIntervalHours(Number(event.target.value))}>
+                    {INTERVAL_OPTIONS.map((h) => (
+                      <option key={h} value={h}>
+                        {h === 24 ? '1日1回（24時間・初期値）' : `${h}時間ごと`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-[11.5px] text-ink-soft">
+                  重複取得期間（欠測補完）:{' '}
+                  <select className="rounded border border-line bg-white px-2 py-1 text-[12px] text-ink" value={overlapHours} onChange={(event) => setOverlapHours(Number(event.target.value))}>
+                    {OVERLAP_OPTIONS.map((h) => (
+                      <option key={h} value={h}>
+                        {h}時間（{h / 24}日）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {targets.length === 0 ? (
+                <p className="mt-3 text-[11.5px] text-ink-mute">
+                  WebStorage に登録されている機器が見つかりませんでした（T&D API の認証情報と接続を確認してください）。
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-1.5">
+                  {targets.map((t) => {
+                    const state = deviceStates.find((d) => d.serial === t.serial);
+                    return (
+                      <li key={t.serial} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-line/70 px-2.5 py-1.5 text-[12px]">
+                        <label className="inline-flex items-center gap-2">
+                          <input type="checkbox" checked={t.enabled} onChange={(event) => toggleTarget(t.serial, event.target.checked)} />
+                          <span className="font-mono text-[11.5px]">{t.serial}</span>
+                          <span className="text-ink-soft">{t.name}</span>
+                        </label>
+                        <label className="text-[11px] text-ink-mute">
+                          間隔:{' '}
+                          <select
+                            className="rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink"
+                            value={t.intervalHours === null ? '' : String(t.intervalHours)}
+                            onChange={(event) => changeTargetInterval(t.serial, event.target.value)}
+                          >
+                            <option value="">全体（{intervalHours}時間）</option>
+                            {INTERVAL_OPTIONS.map((h) => (
+                              <option key={h} value={h}>
+                                {h}時間ごと
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <span className="text-[11px] text-ink-mute">
+                          最終取得 {timeText(state?.lastFetchAt)}／最終バックアップ {timeText(state?.lastBackupAt)}／保存 {state?.savedRows ?? 0}件／欠測 {state?.missingRows ?? 0}件
+                          {state?.lastError ? `／エラー: ${state.lastError.message}` : ''}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className="btn-secondary min-h-10 px-3 text-[12px]" disabled={busy !== null} onClick={() => void saveSettings('save')}>
+                  {busy === 'save' ? '保存中…' : '設定を保存'}
+                </button>
+                {!enabled ? (
+                  <button
+                    type="button"
+                    className="btn-primary min-h-10 px-3 text-[12px]"
+                    disabled={busy !== null || !boxConnected || !folder}
+                    title={!boxConnected ? '先にBoxへ接続してください' : !folder ? '先にバックアップ先フォルダを選択してください' : undefined}
+                    onClick={() => void saveSettings('enable')}
+                  >
+                    {busy === 'enable' ? '有効化中…' : '自動バックアップを有効にする'}
+                  </button>
+                ) : (
+                  <button type="button" className="btn-ghost min-h-10 px-3 text-[12px]" disabled={busy !== null} onClick={() => void saveSettings('disable')}>
+                    {busy === 'disable' ? '無効化中…' : '自動バックアップを無効にする'}
+                  </button>
+                )}
+              </div>
+              {(!boxConnected || !folder) && (
+                <p className="mt-2 text-[11px] text-warn">有効化には Box 接続と保存先フォルダの選択が必要です。手動バックアップ実行も同じ条件が必要です。</p>
+              )}
+            </div>
+
+            {/* 実行結果 */}
+            {runResult && (
+              <div className="rounded-md border border-line px-3 py-2.5">
+                <h3 className="text-[12.5px] font-bold text-ink">実行結果（{runResult.status}）</h3>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">{runResult.message}</p>
+                {runResult.devices.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {runResult.devices.map((d) => (
+                      <li key={d.serial} className="text-[11.5px] leading-relaxed text-ink-soft">
+                        <span className="font-mono text-[11px]">{d.serial}</span> {d.name}／{d.status}／{d.daysProcessed}日・新規{d.rowsAdded}件・訂正{d.rowsCorrected}件／{d.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {/* 保存状態確認の結果 */}
+            {verifyResult && verifyResult.results.length > 0 && (
+              <div className="rounded-md border border-line px-3 py-2.5">
+                <h3 className="text-[12.5px] font-bold text-ink">保存状態確認（{verifyResult.passed}件一致 / {verifyResult.failed}件不一致）</h3>
+                <ul className="mt-2 space-y-1">
+                  {verifyResult.results.map((item) => (
+                    <li key={`${item.serial}-${item.date}`} className="text-[11.5px] leading-relaxed text-ink-soft">
+                      <span className="font-mono text-[11px]">{item.serial}</span> {item.date}／{item.fileName || '（ファイルなし）'}／
+                      <span className={item.ok ? 'text-ok' : 'text-err'}>{item.ok ? '一致' : '不一致'}</span>／{item.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <p className="text-[10.5px] leading-relaxed text-ink-mute">
+              {cron?.hobbyNote} スケジュール: <code className="font-mono">{cron?.schedule}</code>（{cron?.scheduleLabel}）。
+              {cron && !cron.secretConfigured && ' CRON_SECRET が未設定のため Cron からの実行は 503 になります。'}
+              日次CSVは Box の選択フォルダへ <code className="font-mono">ondotori_&lt;シリアル&gt;_&lt;YYYY-MM-DD&gt;.csv</code> として保存し、
+              保存後に再取得して件数・観測期間・チェックサムを照合します。値の訂正があった日は <code className="font-mono">_history.csv</code> に変更履歴を追記します。
+            </p>
+          </>
+        )}
+      </div>
+    </section>
   );
 }

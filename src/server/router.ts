@@ -10,6 +10,7 @@ import { boxCallback, boxCheck, boxConnect, boxDisconnect, boxFolders, boxSelect
 import { checkLoginRate, clearLoginFailures, clearSessionCookie, clientIp, isAccessControlConfigured, isAuthenticated, issueSession, recordLoginFailure, sessionExpiry, verifyPassword } from './lib/auth.js';
 import { readCredentials } from './lib/webstorage.js';
 import { isSupabaseConfigured, supabaseMissingVars } from './lib/supabase.js';
+import { backupRetry, backupRun, backupSaveSettings, backupStatus, backupVerify, cronBackup } from './routes/backup.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -84,6 +85,14 @@ const ROUTES: Record<string, Route> = {
 
   '/cron/monthly': { methods: ['GET'], run: cronMonthly },
   '/cron/resume': { methods: ['GET'], run: cronResume },
+
+  // v1.3.0: 日次自動バックアップ（Supabaseを使わず Box へ直接保存）
+  '/backup/status': { methods: ['GET'], run: backupStatus },
+  '/backup/settings': { methods: ['POST'], run: backupSaveSettings },
+  '/backup/run': { methods: ['POST'], run: backupRun },
+  '/backup/retry': { methods: ['POST'], run: backupRetry },
+  '/backup/verify': { methods: ['POST'], run: backupVerify },
+  '/cron/backup': { methods: ['GET'], run: cronBackup },
 
   // v1.1.0: 月次CSV出力（7日以内の区間を1回で取得）
   '/monthly/chunk': { methods: ['POST'], run: fetchMonthlyChunk },

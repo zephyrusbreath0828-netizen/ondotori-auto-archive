@@ -510,3 +510,137 @@ export interface BoxTestUploadResponse {
 export interface BoxCheckResponse {
   connection: BoxConnectionView;
 }
+
+/* ===== v1.3.0: 自動バックアップ（Supabaseを使わず Box へ直接保存） ===== */
+
+export interface BackupTargetDeviceView {
+  serial: string;
+  name: string;
+  enabled: boolean;
+  intervalHours: number | null;
+}
+
+export interface BackupFailureView {
+  from: number;
+  to: number;
+  code: string;
+  message: string;
+  at: number;
+  attempts: number;
+}
+
+export interface BackupDeviceStateView {
+  serial: string;
+  name: string;
+  enabled: boolean;
+  intervalHours: number;
+  lastAttemptAt: number | null;
+  lastFetchAt: number | null;
+  lastBackupAt: number | null;
+  coveredUntil: number | null;
+  nextRunAt: number | null;
+  savedRows: number;
+  correctedRows: number;
+  missingRows: number;
+  daysWithoutData: number;
+  lastError: { code: string; message: string; at: number; from?: number; to?: number } | null;
+  failures: BackupFailureView[];
+}
+
+export interface BackupRecentFileView {
+  serial: string;
+  date: string;
+  fileId: string;
+  fileName: string;
+  sha256: string;
+  rows: number;
+  bytes: number;
+  firstAt: string | null;
+  lastAt: string | null;
+  verifiedAt: number;
+}
+
+export interface BackupSettingsView {
+  enabled: boolean;
+  intervalHours: number;
+  overlapHours: number;
+  initialLookbackHours: number;
+  devices: BackupTargetDeviceView[];
+  updatedAt: number;
+}
+
+export interface BackupStatusResponse {
+  configured: boolean;
+  missing: string[];
+  problems: string[];
+  storage: 'upstash' | 'file' | null;
+  corrupt: boolean;
+  box: { connected: boolean; folder: BoxFolderRef | null };
+  cron: { secretConfigured: boolean; schedule: string; scheduleLabel: string; hobbyNote: string };
+  settings: BackupSettingsView;
+  nextRunAt: number | null;
+  running: boolean;
+  lastRunAt: number | null;
+  lastRunStatus: 'success' | 'partial' | 'failed' | 'skipped' | null;
+  lastRunMessage: string | null;
+  lastFetchAt: number | null;
+  lastBackupAt: number | null;
+  lastError: { code: string; message: string; at: number } | null;
+  totals: { savedRows: number; correctedRows: number; missingRows: number };
+  devices: BackupDeviceStateView[];
+  recentFiles: BackupRecentFileView[];
+}
+
+export interface BackupSettingsSaveResponse {
+  saved: boolean;
+  settings: BackupSettingsView;
+}
+
+export interface BackupRunDeviceView {
+  serial: string;
+  name: string;
+  status: 'ok' | 'partial' | 'failed' | 'skipped';
+  daysProcessed: number;
+  rowsAdded: number;
+  rowsCorrected: number;
+  missingRows: number;
+  message: string;
+  failures: Array<{ from: number; to: number; code: string; message: string }>;
+}
+
+export interface BackupRunResponse {
+  status: 'success' | 'partial' | 'failed' | 'skipped' | 'busy';
+  trigger: 'manual' | 'retry' | 'cron';
+  startedAt: number;
+  finishedAt: number;
+  message: string;
+  devices: BackupRunDeviceView[];
+  needsResume: boolean;
+  totals: { savedRows: number; correctedRows: number; missingRows: number };
+  lastBackupAt: number | null;
+  lastFetchAt: number | null;
+  chained?: boolean;
+  folder?: BoxFolderRef;
+}
+
+export interface BackupVerifyResultItem {
+  serial: string;
+  date: string;
+  fileId: string | null;
+  fileName: string;
+  ok: boolean;
+  checks: { checksum: boolean; rows: boolean; period: boolean } | null;
+  rows?: number;
+  expectedRows?: number;
+  firstAt?: string | null;
+  lastAt?: string | null;
+  message: string;
+}
+
+export interface BackupVerifyResponse {
+  checked: number;
+  passed: number;
+  failed: number;
+  results: BackupVerifyResultItem[];
+  message?: string;
+}

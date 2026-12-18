@@ -487,7 +487,7 @@ export function HomeView({
               登録 {devices.length}台・通常非表示 {hidden.length}台・診断済み {diagnosedCount}台
             </p>
           </div>
-          <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.2.0</span>
+          <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.3.0</span>
         </div>
 
         {notice && <Notice tone="info" title={notice} />}
@@ -692,7 +692,7 @@ export function HomeView({
               起動時の自動診断は行いません。絞り込みは保存済みの結果だけを使い、APIは呼びません。
             </p>
           </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.2.0</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.3.0</span>
         </div>
       </section>
 
@@ -1114,7 +1114,7 @@ export function HomeView({
           <div>
             <h2 className="text-[13px] font-bold tracking-tight text-ink">Box連携（バックアップ）</h2>
             <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-mute">
-              Boxへの接続、バックアップ先フォルダの選択、テストCSVの保存と検証を行います。日次バックアップの自動実行はまだ有効にしていません。
+              Boxへの接続、バックアップ先フォルダの選択、テストCSVの保存と検証、日次自動バックアップ（初期状態は無効）の設定を行います。
             </p>
           </div>
           <button

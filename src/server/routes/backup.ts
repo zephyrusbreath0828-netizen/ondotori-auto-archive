@@ -3,7 +3,7 @@
  *
  * 処理の流れ（1台・1日ごとに完結させ、失敗した日だけを次回やり直す）
  *   1. 登録機器の「その日（JST）」の観測データを /v1/devices/data から取得（6万件超は分割取得）
- *   2. Box の既存日次CSV（ondotori_<serial>_<YYYY-MM-DD>.csv）があれば読み込み、
+ *   2. Box の既存日次CSV（v1.4.0 以降は グループ名_機器名_yyyymmdd.csv。旧 ondotori_<serial>_<date>.csv も読む）があれば読み込み、
  *      (観測日時, チャンネル名) をキーに照合する（同じ行を二重に保存しない）
  *        - 値が同じ → 何もしない
  *        - 値が違う → 新しい値に更新し、変更履歴（_history.csv）へ追記
@@ -85,6 +85,8 @@ const DAILY_HEADER = ['観測機器名', 'シリアル番号', '観測日時', '
 export interface BackupTargetDevice {
   serial: string;
   name: string;
+  /** T&D WebStorage のグループ名（ファイル名 グループ名_機器名_yyyymmdd.csv に使う） */
+  groupName?: string;
   enabled: boolean;
   /** 機器ごとの取得間隔（省略時は設定の intervalHours） */
   intervalHours: number | null;
@@ -363,6 +365,55 @@ function sortRows(rows: CsvRow[]): CsvRow[] {
     if (a.chIndex !== b.chIndex) return a.chIndex - b.chIndex;
     return a.channel.localeCompare(b.channel, 'ja');
   });
+}
+
+/** ファイル名に使えない文字を安全に置換する（v1.4.0: 解析用Excel・月次CSVと共通の規則） */
+export function sanitizeFileNamePart(raw: string, fallback: string): string {
+  const cleaned = raw
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  const limited = cleaned.length > 40 ? cleaned.slice(0, 40).trim() : cleaned;
+  return limited || fallback;
+}
+
+/** 原本CSVのファイル名のベース: グループ名_機器名（同名機器がある場合は _シリアル番号） */
+export function dailyFileNameBase(groupName: string, name: string, serial: string, collide: boolean): string {
+  const group = sanitizeFileNamePart(groupName, '未分類');
+  const label = sanitizeFileNamePart(name, serial);
+  return `${group}_${label}${collide ? `_${serial}` : ''}`;
+}
+
+interface DeviceDirectoryEntry {
+  serial: string;
+  name: string;
+  groupName: string;
+}
+
+/** T&D WebStorage の登録機器（グループ名・機器名）。取得できない場合は null（保存済みの名前で続行） */
+async function fetchDeviceDirectory(
+  creds: { apiKey: string; loginId: string; loginPass: string },
+): Promise<Map<string, DeviceDirectoryEntry> | null> {
+  try {
+    const result = await wsRequest<{ devices?: Array<{ serial?: string; name?: string; group?: { name?: string } }> }>('/devices/current', {
+      'api-key': creds.apiKey,
+      'login-id': creds.loginId,
+      'login-pass': creds.loginPass,
+    });
+    const map = new Map<string, DeviceDirectoryEntry>();
+    for (const d of result.data.devices ?? []) {
+      const serial = String(d.serial ?? '').trim().toUpperCase();
+      if (!/^[0-9A-Z]{8}$/.test(serial)) continue;
+      map.set(serial, { serial, name: String(d.name ?? '').trim(), groupName: String(d.group?.name ?? '').trim() });
+    }
+    return map;
+  } catch {
+    return null;
+  }
 }
 
 function errorInfo(error: unknown): { code: string; message: string } {
@@ -690,16 +741,19 @@ async function processDay(
   date: string,
   api: ApiDayData,
   fetchedAtJst: string,
+  fileBase: string,
   cache: FolderFileCache,
 ): Promise<DayOutcome> {
   const serial = target.serial;
-  const fileName = `ondotori_${serial}_${date}.csv`;
+  // v1.4.0: 原本CSVの名前は「グループ名_機器名_yyyymmdd.csv」。旧形式（ondotori_<serial>_<date>.csv）も探す
+  const fileName = `${fileBase}_${date.replace(/-/g, '')}.csv`;
+  const legacyName = `ondotori_${serial}_${date}.csv`;
   let index = await readIndex(ctx.store, serial, date);
   let existingFileId: string | null = index?.fileId ?? null;
 
   // 索引が無い（初回・索引消失）場合は Box の同名ファイルを探す（二重作成・409 を避ける）
   if (!existingFileId) {
-    const found = await findBoxFileByName(ctx, folderId, fileName, cache);
+    const found = (await findBoxFileByName(ctx, folderId, fileName, cache)) ?? (await findBoxFileByName(ctx, folderId, legacyName, cache));
     if (found) existingFileId = found.id;
   }
 
@@ -983,6 +1037,7 @@ async function processDevice(
   state: BackupState,
   target: BackupTargetDevice,
   creds: { apiKey: string; loginId: string; loginPass: string },
+  fileBase: string,
   startedAt: number,
   budgetMs: number,
   cache: FolderFileCache,
@@ -1033,7 +1088,7 @@ async function processDevice(
     try {
       const api = await fetchDay(creds, serial, dayStart, windowEnd - 1);
       const fetchedAtJst = jstDateTime(Math.floor(Date.now() / 1000));
-      const outcome = await processDay(ctx, folderId, target, date, api, fetchedAtJst, cache);
+      const outcome = await processDay(ctx, folderId, target, date, api, fetchedAtJst, fileBase, cache);
       if (!outcome.verified) {
         files.push({
           serial,
@@ -1265,7 +1320,22 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
       return summarize('failed', message, [], false);
     }
 
-    const targets = settings.devices.filter((d) => d.enabled !== false);
+    // v1.4.0: ファイル名にグループ名・機器名を使う（登録機器の最新名を優先し、取れなければ保存済みの名前）
+    const rawTargets = settings.devices.filter((d) => d.enabled !== false);
+    const directory = await fetchDeviceDirectory(credentials.values);
+    const targets: BackupTargetDevice[] = rawTargets.map((t) => {
+      const live = directory?.get(t.serial);
+      const name = (live?.name || t.name || state.devices[t.serial]?.name || t.serial).trim();
+      const groupName = (live?.groupName ?? t.groupName ?? '').trim();
+      return { ...t, name, groupName };
+    });
+    const nameCounts = new Map<string, number>();
+    for (const t of targets) {
+      const key = `${t.groupName ?? ''}\u0000${t.name}`;
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+    const fileBaseOf = (t: BackupTargetDevice): string =>
+      dailyFileNameBase(t.groupName ?? '', t.name, t.serial, (nameCounts.get(`${t.groupName ?? ''}\u0000${t.name}`) ?? 0) > 1);
     if (targets.length === 0) {
       const message = '対象機器が未設定です。自動バックアップ画面で対象機器を選んでください。';
       state.lastRunAt = Date.now();
@@ -1316,7 +1386,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
         });
         continue;
       }
-      const outcome = await processDevice(ctx, folderId, settings, state, target, credentials.values, startedAt, budgetMs, cache);
+      const outcome = await processDevice(ctx, folderId, settings, state, target, credentials.values, fileBaseOf(target), startedAt, budgetMs, cache);
       results.push(outcome.result);
       if (outcome.needsResume) needsResume = true;
       const okAny = results.some((r) => r.status === 'ok' || r.status === 'partial');
@@ -1610,6 +1680,7 @@ export async function backupSaveSettings(req: VercelRequest, res: VercelResponse
           return;
         }
         const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 64) : '';
+        const groupName = typeof raw.groupName === 'string' ? raw.groupName.trim().slice(0, 64) : '';
         const devInterval = readInt(raw.intervalHours, MIN_INTERVAL_HOURS, MAX_INTERVAL_HOURS);
         if (devInterval === 'invalid') {
           fail(res, 400, { kind: 'validation', message: `機器ごとの取得間隔は ${MIN_INTERVAL_HOURS}〜${MAX_INTERVAL_HOURS} 時間の整数で指定してください。` });
@@ -1619,6 +1690,7 @@ export async function backupSaveSettings(req: VercelRequest, res: VercelResponse
         devices.push({
           serial: serialResult.serial,
           name,
+          groupName,
           enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
           intervalHours: devInterval,
         });

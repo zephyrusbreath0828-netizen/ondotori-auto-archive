@@ -31,6 +31,7 @@ export function boxApiMessage(status: number, code: string): string {
     return 'Box上の対象（フォルダまたはファイル）が見つかりませんでした。削除または移動されていないか確認してください。';
   }
   if (status === 409 || code === 'item_name_in_use') return '同じ名前のファイルが既に存在します。';
+  if (status === 412) return '更新競合が発生しました（別の処理でファイルが更新されました）。再読み込みしてから再試行してください。';
   if (status === 429) return 'Boxへのリクエストが多すぎます。少し待ってから再試行してください。';
   if (status >= 500) return 'Box側で一時的なエラーが発生しています。時間をおいて再試行してください。';
   return `Box APIでエラーが発生しました（HTTP ${status}）。`;
@@ -39,6 +40,7 @@ export function boxApiMessage(status: number, code: string): string {
 interface BoxFetchOptions {
   query?: Record<string, string>;
   body?: BodyInit;
+  headers?: Record<string, string>;
   upload?: boolean;
   timeoutMs?: number;
 }
@@ -62,7 +64,7 @@ async function boxFetch(
     try {
       return await fetch(url, {
         method,
-        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', ...(options.headers ?? {}) },
         body: options.body,
         redirect: 'follow',
         cache: 'no-store',
@@ -271,7 +273,7 @@ export async function listBoxFiles(env: BoxEnv, store: TokenStore, folderId: str
 export async function uploadBoxFileVersion(
   env: BoxEnv,
   store: TokenStore,
-  input: { fileId: string; fileName: string; content: Buffer | string; contentType: string },
+  input: { fileId: string; fileName: string; content: Buffer | string; contentType: string; ifMatch?: string },
 ): Promise<BoxUploadResult> {
   const form = new FormData();
   form.append('attributes', JSON.stringify({ name: input.fileName }));
@@ -280,6 +282,8 @@ export async function uploadBoxFileVersion(
   const response = await boxFetch(env, store, 'POST', `/api/2.0/files/${encodeURIComponent(input.fileId)}/content`, {
     upload: true,
     body: form,
+    // If-Match（ファイルの SHA-1）が一致しない場合は Box が 412 を返す＝更新競合の検出
+    headers: input.ifMatch ? { 'If-Match': input.ifMatch } : undefined,
     timeoutMs: 60000,
   });
   const json = (await response.json()) as {
@@ -295,6 +299,17 @@ export async function uploadBoxFileVersion(
     sha1: String(entry.sha1 ?? ''),
     size: typeof entry.size === 'number' ? entry.size : 0,
   };
+}
+
+/** v1.4.0: 指定フォルダ直下にフォルダを作成する（同名があれば Box は 409 を返す） */
+export async function createBoxFolder(env: BoxEnv, store: TokenStore, parentId: string, name: string): Promise<BoxFolderEntry> {
+  const response = await boxFetch(env, store, 'POST', '/2.0/folders', {
+    query: { fields: 'id,name' },
+    body: JSON.stringify({ name, parent: { id: parentId } }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const json = (await response.json()) as { id?: unknown; name?: unknown };
+  return { id: String(json.id ?? ''), name: String(json.name ?? name) };
 }
 
 export { BoxConnectionError };

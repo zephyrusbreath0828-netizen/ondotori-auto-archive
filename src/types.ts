@@ -516,6 +516,7 @@ export interface BoxCheckResponse {
 export interface BackupTargetDeviceView {
   serial: string;
   name: string;
+  groupName?: string;
   enabled: boolean;
   intervalHours: number | null;
 }
@@ -677,4 +678,147 @@ export interface BackupVerifyResponse {
   failed: number;
   results: BackupVerifyResultItem[];
   message?: string;
+}
+
+/* ===== v1.4.0: 月次CSV・解析用Excel（Box に保存した日次CSVから生成） ===== */
+
+export interface AnalysisMonthlyView {
+  yyyymm: string;
+  month: string;
+  fileName: string;
+  fileId: string;
+  rows: number;
+  bytes: number;
+  channels: number;
+  daysCovered: number;
+  missingDays: string[];
+  missingRows: number;
+  verified: boolean;
+  verifyError: string | null;
+  generatedAt: number;
+  verifiedAt: number | null;
+  stale: boolean;
+}
+
+export interface AnalysisExcelSheetView {
+  name: string;
+  rows: number;
+}
+
+export interface AnalysisExcelPartView {
+  fileName: string;
+  fileId: string;
+  sha1: string;
+  sha256: string;
+  bytes: number;
+  rows: number;
+  sheets: AnalysisExcelSheetView[];
+  verified: boolean;
+  verifyError: string | null;
+  version: number;
+}
+
+export interface AnalysisExcelView {
+  serial: string;
+  year: number;
+  fileName: string;
+  folderId: string;
+  folderName: string;
+  parts: AnalysisExcelPartView[];
+  rows: number;
+  sheets: AnalysisExcelSheetView[];
+  verified: boolean;
+  generatedAt: number;
+  savedAt: number;
+  verifiedAt: number | null;
+}
+
+export interface AnalysisHistoryFileView {
+  fileName: string;
+  fileId: string;
+  rows: number;
+  verified: boolean;
+}
+
+export interface AnalysisHistoryView {
+  at: number;
+  kind: 'monthly' | 'excel_generate' | 'excel_save' | 'excel_update';
+  serial: string;
+  name: string;
+  period: string;
+  status: 'success' | 'partial' | 'failed';
+  message: string;
+  files: AnalysisHistoryFileView[];
+}
+
+export interface AnalysisStatusResponse {
+  configured: boolean;
+  missing: string[];
+  problems: string[];
+  storage: 'upstash' | 'file' | null;
+  box: { connected: boolean; folder: BoxFolderRef | null; excelFolder: BoxFolderRef | null };
+  excelUpdateEnabled: boolean;
+  canEnableUpdate: boolean;
+  devices: Array<{ serial: string; name: string; groupName: string }>;
+  serial: string | null;
+  year: number | null;
+  monthly: AnalysisMonthlyView[];
+  excel: AnalysisExcelView | null;
+  history: AnalysisHistoryView[];
+}
+
+export interface AnalysisMonthlyResultView {
+  yyyymm: string;
+  month: string;
+  status: 'ok' | 'unchanged' | 'skipped' | 'failed' | 'verify_failed';
+  fileName: string;
+  fileId: string;
+  rows: number;
+  bytes: number;
+  missingDays: number;
+  missingRows: number;
+  verified: boolean;
+  message: string;
+}
+
+export interface AnalysisMonthlyResponse {
+  serial: string;
+  name: string;
+  year: number;
+  folder: BoxFolderRef;
+  results: AnalysisMonthlyResultView[];
+  generated: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  message: string;
+}
+
+export interface AnalysisExcelGenerateResponse {
+  serial: string;
+  name: string;
+  year: number;
+  fileName: string;
+  partCount: number;
+  rows: number;
+  channels: Array<{ name: string; unit: string; label: string }>;
+  monthsUsed: string[];
+  notGeneratedMonths: string[];
+  files: Array<{ fileName: string; rows: number; bytes: number; sha256: string; sheets: AnalysisExcelSheetView[] }>;
+  sheets: AnalysisExcelSheetView[];
+  warnings: string[];
+  message: string;
+  generatedAt: number;
+}
+
+export interface AnalysisExcelSaveResponse {
+  saved: boolean;
+  updated: boolean;
+  unchanged: boolean;
+  verified: boolean;
+  folder: BoxFolderRef;
+  parts: Array<{ fileName: string; fileId: string; rows: number; verified: boolean; verifyError?: string | null }>;
+  rows: number;
+  sheets: AnalysisExcelSheetView[];
+  message: string;
 }

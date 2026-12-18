@@ -13,6 +13,10 @@ import type {
   BoxTestStepView,
   BoxTestUploadResponse,
   BackupRunHistoryView,
+  AnalysisExcelGenerateResponse,
+  AnalysisExcelSaveResponse,
+  AnalysisMonthlyResponse,
+  AnalysisStatusResponse,
 } from '../types';
 
 /**
@@ -756,6 +760,9 @@ export function BoxView() {
 
       {/* 04 自動バックアップ（v1.3.0） */}
       <AutoBackupSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
+
+      {/* 06 解析用Excel（v1.4.0） */}
+      <AnalysisExcelSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
     </div>
   );
 }
@@ -777,6 +784,7 @@ const RUN_STATUS_BADGE: Record<string, { label: string; className: string }> = {
 interface TargetDraft {
   serial: string;
   name: string;
+  groupName?: string;
   enabled: boolean;
   intervalHours: number | null;
 }
@@ -787,7 +795,7 @@ function timeText(ms: number | null | undefined): string {
 
 function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
   const [data, setData] = useState<BackupStatusResponse | null>(null);
-  const [registered, setRegistered] = useState<Array<{ serial: string; name: string }>>([]);
+  const [registered, setRegistered] = useState<Array<{ serial: string; name: string; groupName?: string }>>([]);
   const [targets, setTargets] = useState<TargetDraft[]>([]);
   const [intervalHours, setIntervalHours] = useState(24);
   const [overlapHours, setOverlapHours] = useState(48);
@@ -800,14 +808,14 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
   const messageOf = (caught: unknown, fallback: string): string =>
     caught instanceof ApiClientError ? `${caught.message}${caught.hint ? `（${caught.hint}）` : ''}` : fallback;
 
-  const applyStatus = useCallback((status: BackupStatusResponse, extra: Array<{ serial: string; name: string }>) => {
+  const applyStatus = useCallback((status: BackupStatusResponse, extra: Array<{ serial: string; name: string; groupName?: string }>) => {
     setData(status);
     setIntervalHours(status.settings.intervalHours);
     setOverlapHours(status.settings.overlapHours);
     const base: TargetDraft[] = status.settings.devices.map((d) => ({ ...d }));
     for (const item of extra) {
       if (!base.some((b) => b.serial === item.serial)) {
-        base.push({ serial: item.serial, name: item.name || item.serial, enabled: false, intervalHours: null });
+        base.push({ serial: item.serial, name: item.name || item.serial, groupName: item.groupName ?? '', enabled: false, intervalHours: null });
       }
     }
     setTargets(base);
@@ -818,10 +826,14 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
     setError(null);
     try {
       const status = await api.backupStatus();
-      let list: Array<{ serial: string; name: string }> = [];
+      let list: Array<{ serial: string; name: string; groupName?: string }> = [];
       try {
         const regs = await api.registeredDevices();
-        list = regs.devices.map((d) => ({ serial: d.serial, name: d.name || d.serial }));
+        list = regs.devices.map((d) => ({
+          serial: d.serial,
+          name: d.name || d.serial,
+          groupName: (d as { groupName?: string }).groupName ?? '',
+        }));
         setRegistered(list);
       } catch {
         /* WebStorage 未設定・レート制限時は、保存済みの対象機器だけを表示する */
@@ -841,7 +853,13 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
   const payload = () => ({
     intervalHours,
     overlapHours,
-    devices: targets.map((t) => ({ serial: t.serial, name: t.name, enabled: t.enabled, intervalHours: t.intervalHours })),
+    devices: targets.map((t) => ({
+      serial: t.serial,
+      name: t.name,
+      groupName: t.groupName ?? '',
+      enabled: t.enabled,
+      intervalHours: t.intervalHours,
+    })),
   });
 
   const saveSettings = async (mode: 'save' | 'enable' | 'disable') => {
@@ -1162,7 +1180,7 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
             <p className="text-[10.5px] leading-relaxed text-ink-mute">
               {cron?.hobbyNote} スケジュール: <code className="font-mono">{cron?.schedule}</code>（{cron?.scheduleLabel}）。
               {cron && !cron.secretConfigured && ' CRON_SECRET が未設定のため Cron からの実行は 503 になります。'}
-              日次CSVは Box の選択フォルダへ <code className="font-mono">ondotori_&lt;シリアル&gt;_&lt;YYYY-MM-DD&gt;.csv</code> として保存し、
+              日次CSVは Box の選択フォルダへ <code className="font-mono">グループ名_機器名_yyyymmdd.csv</code>（同名機器は <code className="font-mono">_シリアル番号</code> 付き）として保存し、
               保存後に再取得して件数・観測期間・チェックサムを照合します。値の訂正があった日は <code className="font-mono">_history.csv</code> に変更履歴を追記します。
             </p>
           </>
@@ -1285,6 +1303,585 @@ function BackupHistorySection({ runs }: { runs: BackupRunHistoryView[] }) {
             </article>
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+
+/* ============================================================================
+ * v1.4.0: 06 解析用Excel（月次CSVの生成 → 解析用Excelの生成・ダウンロード・Boxへ保存）
+ * 原本の日次CSVは削除・上書きしない。既存Excelの更新はテスト保存で検証が完了するまで無効。
+ * ========================================================================== */
+
+const ANALYSIS_RESULT_BADGE: Record<string, { label: string; className: string }> = {
+  ok: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  success: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  unchanged: { label: '変更なし', className: 'border-line bg-paper text-ink-mute' },
+  partial: { label: '一部成功', className: 'border-warn/40 bg-warn/[0.08] text-warn' },
+  skipped: { label: '対象なし', className: 'border-line bg-paper text-ink-mute' },
+  failed: { label: '失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+  verify_failed: { label: '検証失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+};
+
+const ANALYSIS_HISTORY_BADGE: Record<string, { label: string; className: string }> = {
+  success: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  partial: { label: '一部成功', className: 'border-warn/40 bg-warn/[0.08] text-warn' },
+  failed: { label: '失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+};
+
+function analysisKindLabel(kind: string): string {
+  if (kind === 'monthly') return '月次CSV生成';
+  if (kind === 'excel_generate') return '解析用Excel生成';
+  if (kind === 'excel_update') return '既存Excel更新';
+  return '解析用Excel保存';
+}
+
+const ANALYSIS_BTN_PRIMARY =
+  'rounded-md bg-accent px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40';
+const ANALYSIS_BTN_SECONDARY =
+  'rounded-md border border-line bg-white px-3 py-1.5 text-[12px] font-semibold text-ink hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-40';
+
+function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
+  const nowYear = new Date().getFullYear();
+  const [data, setData] = useState<AnalysisStatusResponse | null>(null);
+  const [serial, setSerial] = useState('');
+  const [year, setYear] = useState(nowYear);
+  const [busy, setBusy] = useState<null | 'load' | 'monthly' | 'generate' | 'save' | 'update' | 'policy' | 'folder'>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [monthlyResult, setMonthlyResult] = useState<AnalysisMonthlyResponse | null>(null);
+  const [generated, setGenerated] = useState<AnalysisExcelGenerateResponse | null>(null);
+  const [saveResult, setSaveResult] = useState<AnalysisExcelSaveResponse | null>(null);
+  const [folderInput, setFolderInput] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
+
+  const messageOf = (caught: unknown, fallback: string): string =>
+    caught instanceof ApiClientError ? `${caught.message}${caught.hint ? `（${caught.hint}）` : ''}` : fallback;
+
+  const load = useCallback(async (nextSerial: string, nextYear: number) => {
+    const res = await api.analysisStatus({ serial: nextSerial || null, year: nextYear });
+    setData(res);
+    setSerial(res.serial ?? nextSerial);
+    setYear(res.year ?? nextYear);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setBusy('load');
+      try {
+        const res = await api.analysisStatus({ serial: null, year: nowYear });
+        if (cancelled) return;
+        setData(res);
+        setSerial(res.serial ?? '');
+        setYear(res.year ?? nowYear);
+      } catch (caught) {
+        if (!cancelled) setError(messageOf(caught, '解析用Excelの状態を取得できませんでした。'));
+      } finally {
+        if (!cancelled) setBusy(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [nowYear]);
+
+  const changeSerial = async (value: string) => {
+    setSerial(value);
+    setGenerated(null);
+    setSaveResult(null);
+    setMonthlyResult(null);
+    setError(null);
+    setNotice(null);
+    setBusy('load');
+    try {
+      await load(value, year);
+    } catch (caught) {
+      setError(messageOf(caught, '状態を取得できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const changeYear = async (value: number) => {
+    setYear(value);
+    setGenerated(null);
+    setSaveResult(null);
+    setMonthlyResult(null);
+    setError(null);
+    setNotice(null);
+    setBusy('load');
+    try {
+      await load(serial, value);
+    } catch (caught) {
+      setError(messageOf(caught, '状態を取得できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const refresh = async () => {
+    setBusy('load');
+    setError(null);
+    try {
+      await load(serial, year);
+    } catch (caught) {
+      setError(messageOf(caught, '状態を取得できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runMonthly = async () => {
+    if (!serial) return;
+    setBusy('monthly');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.analysisMonthly({ serial, year });
+      setMonthlyResult(res);
+      setGenerated(null);
+      setSaveResult(null);
+      setNotice({ tone: res.failed === 0 ? (res.generated + res.unchanged > 0 ? 'success' : 'info') : res.generated + res.unchanged > 0 ? 'info' : 'error', text: res.message });
+      await load(serial, year);
+    } catch (caught) {
+      setError(messageOf(caught, '月次CSVを生成できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runGenerate = async () => {
+    if (!serial) return;
+    setBusy('generate');
+    setError(null);
+    setNotice(null);
+    setSaveResult(null);
+    try {
+      const res = await api.analysisExcelGenerate({ serial, year });
+      setGenerated(res);
+      setNotice({ tone: 'success', text: res.message });
+      await load(serial, year);
+    } catch (caught) {
+      setGenerated(null);
+      setError(messageOf(caught, '解析用Excelを生成できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runSave = async (update: boolean) => {
+    if (!serial) return;
+    setBusy(update ? 'update' : 'save');
+    setError(null);
+    setNotice(null);
+    setSaveResult(null);
+    try {
+      const res = await api.analysisExcelSave({ serial, year, update });
+      setSaveResult(res);
+      setNotice({ tone: res.verified ? 'success' : 'error', text: res.message });
+      await load(serial, year);
+    } catch (caught) {
+      setError(messageOf(caught, '解析用ExcelをBoxへ保存できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runPolicy = async (enabled: boolean) => {
+    setBusy('policy');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.analysisUpdatePolicy(enabled);
+      setNotice({ tone: 'success', text: res.message });
+      await load(serial, year);
+    } catch (caught) {
+      setError(messageOf(caught, '既存Excelの更新設定を変更できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runFolder = async (folderId: string) => {
+    setBusy('folder');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.analysisExcelFolder(folderId);
+      setNotice({ tone: 'success', text: res.message });
+      setFolderInput('');
+      await load(serial, year);
+    } catch (caught) {
+      setError(messageOf(caught, '保存先フォルダを変更できませんでした。'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const months = data?.monthly ?? [];
+  const excel = data?.excel ?? null;
+  const history = data?.history ?? [];
+  const updateEnabled = data?.excelUpdateEnabled ?? false;
+  const canEnableUpdate = data?.canEnableUpdate ?? false;
+  const selected = data?.devices.find((d) => d.serial === serial) ?? null;
+  const busyAny = busy !== null;
+  const needsBox = !boxConnected || !folder;
+  const ready = Boolean(data?.configured) && !needsBox && Boolean(serial);
+  const excelState = excel
+    ? excel.verified
+      ? { label: 'Boxへ保存済み・検証一致', className: 'border-ok/30 bg-ok/[0.07] text-ok' }
+      : { label: 'Boxへ保存済み・検証失敗', className: 'border-err/30 bg-err/[0.06] text-err' }
+    : generated
+      ? { label: '生成済み（未保存）', className: 'border-warn/40 bg-warn/[0.08] text-warn' }
+      : months.length > 0
+        ? { label: '未生成', className: 'border-line bg-paper text-ink-mute' }
+        : { label: '月次CSVなし', className: 'border-line bg-paper text-ink-mute' };
+  const downloadHref = `/api/analysis/excel/download?serial=${encodeURIComponent(serial)}&year=${year}`;
+  const downloadReady = Boolean(serial) && months.length > 0;
+  const excelError = excel && !excel.verified ? excel.parts.find((p) => !p.verified)?.verifyError ?? '検証に失敗しました' : null;
+
+  return (
+    <section className="card">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-mono text-[10px] font-bold text-accent">06</span>
+          <h2 className="text-[13px] font-bold tracking-tight text-ink">解析用Excel</h2>
+        </div>
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${excelState.className}`}>
+          {excelState.label}
+        </span>
+      </header>
+
+      <div className="space-y-4 px-4 py-4 md:px-5">
+        <p className="text-[11.5px] leading-relaxed text-ink-mute">
+          Boxに保存した日次CSV（原本）から月次CSVを作り、その月次CSVを読み込んで解析用Excelを生成します。原本の日次CSVは削除・上書きしません。
+          解析用Excelは先頭が「解析用」シート（日別の最高・最低・平均）、続いて年月別シート（yyyymm・A列に観測日時、B列以降に測定項目ごとの列）です。
+        </p>
+
+        {error && (
+          <Notice tone="error" title="解析用Excelの操作を完了できませんでした">
+            <p>{error}</p>
+          </Notice>
+        )}
+        {notice && <Notice tone={notice.tone} title={notice.text} />}
+
+        {data && !data.configured && (
+          <Notice tone="warning" title="解析用Excelの設定が完了していません" meta={data.missing}>
+            <p>Box連携（Boxに接続・保存先フォルダ）と暗号化キー（BOX_TOKEN_ENCRYPTION_KEY）の設定が必要です。</p>
+          </Notice>
+        )}
+        {data?.configured && needsBox && (
+          <Notice tone="warning" title="Boxに接続し、バックアップ先フォルダを選ぶと利用できます">
+            <p>接続状態と保存先フォルダは、このページの 01・02 で設定できます。</p>
+          </Notice>
+        )}
+        {busy === 'load' && !data && <p className="text-[12px] text-ink-mute">読み込み中…</p>}
+
+        {data && (
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-[11.5px] text-ink-soft">
+                対象機器:{' '}
+                <select
+                  className="rounded border border-line bg-white px-2 py-1 text-[12px] text-ink"
+                  value={serial}
+                  disabled={busyAny}
+                  onChange={(event) => void changeSerial(event.target.value)}
+                >
+                  {data.devices.length === 0 && <option value="">（対象機器がありません）</option>}
+                  {data.devices.map((d) => (
+                    <option key={d.serial} value={d.serial}>
+                      {d.groupName ? `${d.groupName} / ` : ''}
+                      {d.name}（{d.serial}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-[11.5px] text-ink-soft">
+                対象年:{' '}
+                <select
+                  className="rounded border border-line bg-white px-2 py-1 text-[12px] text-ink"
+                  value={year}
+                  disabled={busyAny}
+                  onChange={(event) => void changeYear(Number(event.target.value))}
+                >
+                  {[nowYear, nowYear - 1, nowYear - 2].map((y) => (
+                    <option key={y} value={y}>
+                      {y}年
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" className={ANALYSIS_BTN_SECONDARY} onClick={() => void refresh()} disabled={busyAny}>
+                {busy === 'load' ? '更新中…' : '状態を再読み込み'}
+              </button>
+            </div>
+
+            {/* 読み込む月次CSV */}
+            <div className="rounded-md border border-line px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[12.5px] font-bold text-ink">読み込む月次CSV（{year}年）</h3>
+                <button type="button" className={ANALYSIS_BTN_PRIMARY} onClick={() => void runMonthly()} disabled={busyAny || !ready}>
+                  {busy === 'monthly' ? '月次CSVを生成中…' : '月次CSVを生成（対象年）'}
+                </button>
+              </div>
+              {months.length === 0 ? (
+                <p className="mt-2 text-[11.5px] text-ink-mute">
+                  この年の月次CSVはまだありません。「月次CSVを生成」を押すと、日次バックアップ（Boxの日次CSV）から月ごとに作ります（グループ名_機器名_yyyymm.csv）。
+                </p>
+              ) : (
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full min-w-[680px] border-collapse text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-line text-ink-mute">
+                        <th className="py-1 pr-3 font-semibold">月</th>
+                        <th className="py-1 pr-3 font-semibold">保存ファイル名</th>
+                        <th className="py-1 pr-3 font-semibold">観測データ件数</th>
+                        <th className="py-1 pr-3 font-semibold">欠測</th>
+                        <th className="py-1 pr-3 font-semibold">検証</th>
+                        <th className="py-1 pr-3 font-semibold">生成日時</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {months.map((m) => (
+                        <tr key={m.yyyymm} className="border-b border-line/60 align-top text-ink-soft">
+                          <td className="py-1 pr-3 font-semibold text-ink">{m.month}</td>
+                          <td className="break-all py-1 pr-3 font-mono text-[10.5px]">{m.fileName}</td>
+                          <td className="py-1 pr-3">{m.rows.toLocaleString()}件</td>
+                          <td className="py-1 pr-3">
+                            {m.missingDays.length}日 / 空欄{m.missingRows}件
+                          </td>
+                          <td className={`py-1 pr-3 ${m.verified ? 'text-ok' : 'text-err'}`}>{m.verified ? '一致' : '不一致'}</td>
+                          <td className="py-1 pr-3">{formatEpochJst(m.generatedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {months.some((m) => m.stale) && (
+                <p className="mt-2 text-[11px] text-warn">日次バックアップが月次CSVより新しいです（「月次CSVを生成」で取り込めます）。</p>
+              )}
+              {monthlyResult && monthlyResult.results.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {monthlyResult.results.map((r) => {
+                    const badge = ANALYSIS_RESULT_BADGE[r.status] ?? ANALYSIS_RESULT_BADGE.failed;
+                    return (
+                      <li key={r.yyyymm} className="break-words text-[11px] leading-relaxed text-ink-soft">
+                        <span className="font-mono">{r.month}</span>{' '}
+                        <span className={`font-semibold ${badge.className}`}>{badge.label}</span> {r.message}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* 解析用Excel */}
+            <div className="rounded-md border border-line px-3 py-3">
+              <h3 className="text-[12.5px] font-bold text-ink">解析用Excel（{year}年）</h3>
+              <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-[11.5px] sm:grid-cols-[9.5rem_1fr]">
+                <dt className="text-ink-mute">対象機器</dt>
+                <dd className="break-words text-ink">
+                  {selected ? `${selected.groupName ? `${selected.groupName} / ` : ''}${selected.name}（${selected.serial}）` : '—'}
+                </dd>
+                <dt className="text-ink-mute">対象年</dt>
+                <dd className="text-ink">{year}年</dd>
+                <dt className="text-ink-mute">読み込む月次CSV</dt>
+                <dd className="break-words text-ink">
+                  {months.length === 0 ? 'なし' : months.map((m) => `${m.month}（${m.rows.toLocaleString()}件）`).join('、')}
+                </dd>
+                <dt className="text-ink-mute">Excel生成状態</dt>
+                <dd className="break-words text-ink">
+                  <span className={`inline-flex items-center rounded-full border px-2 py-[1px] text-[10.5px] font-semibold ${excelState.className}`}>{excelState.label}</span>
+                  {generated && (
+                    <span className="ml-2 text-ink-soft">
+                      {generated.fileName}（{generated.partCount}ファイル・{generated.rows.toLocaleString()}行）
+                    </span>
+                  )}
+                  {excel && !generated && <span className="ml-2 text-ink-soft">{excel.fileName}</span>}
+                </dd>
+                <dt className="text-ink-mute">最終生成日時</dt>
+                <dd className="text-ink">{excel ? formatEpochJst(excel.savedAt) : generated ? formatEpochJst(generated.generatedAt) : '—'}</dd>
+                <dt className="text-ink-mute">シート構成</dt>
+                <dd className="break-words text-ink">
+                  {(generated?.sheets ?? excel?.sheets ?? []).length === 0
+                    ? '—'
+                    : (generated?.sheets ?? excel?.sheets ?? []).map((sh) => `${sh.name}（${sh.rows.toLocaleString()}行）`).join('、')}
+                </dd>
+                <dt className="text-ink-mute">保存先フォルダ</dt>
+                <dd className="break-words text-ink">
+                  {excel
+                    ? `${excel.folderName}（ID: ${excel.folderId}）`
+                    : data.box.excelFolder
+                      ? `${data.box.excelFolder.name}（ID: ${data.box.excelFolder.id}）`
+                      : `未作成（「Boxへ保存」でバックアップ先フォルダ「${folder?.name ?? '—'}」の直下に「解析用Excel」を作成）`}
+                </dd>
+                <dt className="text-ink-mute">エラー内容</dt>
+                <dd className={`break-words ${excelError ? 'text-err' : 'text-ink-soft'}`}>
+                  {excelError ?? (generated && generated.warnings.length > 0 ? generated.warnings.join(' / ') : '—')}
+                </dd>
+              </dl>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className={ANALYSIS_BTN_PRIMARY} onClick={() => void runGenerate()} disabled={busyAny || !ready || months.length === 0}>
+                  {busy === 'generate' ? '生成中…' : '解析用Excelを生成'}
+                </button>
+                {downloadReady ? (
+                  <a href={downloadHref} className={ANALYSIS_BTN_SECONDARY} download>
+                    Excelをダウンロード
+                  </a>
+                ) : (
+                  <span className={`${ANALYSIS_BTN_SECONDARY} pointer-events-none opacity-40`}>Excelをダウンロード</span>
+                )}
+                <button
+                  type="button"
+                  className={ANALYSIS_BTN_PRIMARY}
+                  onClick={() => void runSave(false)}
+                  disabled={busyAny || !ready || Boolean(excel) || generated === null}
+                >
+                  {busy === 'save' ? '保存中…' : 'Boxへ保存'}
+                </button>
+                <button
+                  type="button"
+                  className={ANALYSIS_BTN_SECONDARY}
+                  onClick={() => void runSave(true)}
+                  disabled={busyAny || !ready || !excel || !excel.verified || !updateEnabled}
+                  title={!updateEnabled ? 'テスト保存で検証が完了するまで無効です' : undefined}
+                >
+                  {busy === 'update' ? '更新中…' : '既存Excelを更新'}
+                </button>
+              </div>
+
+              {excel && (
+                <div className="mt-3 rounded border border-line/70 px-2.5 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11.5px] text-ink-soft">
+                      既存Excelの更新:{' '}
+                      <span className={updateEnabled ? 'font-semibold text-ok' : 'font-semibold text-ink-mute'}>
+                        {updateEnabled ? '有効' : '無効（テスト保存で検証が完了するまで無効）'}
+                      </span>
+                    </p>
+                    <button
+                      type="button"
+                      className={ANALYSIS_BTN_SECONDARY}
+                      onClick={() => void runPolicy(!updateEnabled)}
+                      disabled={busyAny || (!updateEnabled && !canEnableUpdate)}
+                    >
+                      {busy === 'policy' ? '変更中…' : updateEnabled ? '既存Excelの更新を無効にする' : '既存Excelの更新を有効にする'}
+                    </button>
+                  </div>
+                  {!updateEnabled && !canEnableUpdate && (
+                    <p className="mt-1 text-[10.5px] text-ink-mute">
+                      「Boxへ保存」で新規保存し、再取得した内容の検証が一致すると有効にできます（テスト用ファイルでの検証）。
+                    </p>
+                  )}
+                  {excel && !excel.verified && (
+                    <p className="mt-1 text-[10.5px] text-err">保存済みのExcelは検証に失敗しています。内容を確認してからやり直してください（Box上の既存ファイルは削除しません）。</p>
+                  )}
+                </div>
+              )}
+
+              {generated && generated.warnings.length > 0 && (
+                <ul className="mt-2 space-y-1 text-[11px] text-warn">
+                  {generated.warnings.map((w) => (
+                    <li key={w}>・{w}</li>
+                  ))}
+                </ul>
+              )}
+
+              {saveResult && (
+                <div className="mt-2 rounded border border-line/70 px-2.5 py-2 text-[11px] text-ink-soft">
+                  <p className="break-words leading-relaxed">{saveResult.message}</p>
+                  <ul className="mt-1 space-y-0.5">
+                    {saveResult.parts.map((p) => (
+                      <li key={p.fileName} className="break-all">
+                        <span className="font-mono text-[10.5px]">{p.fileName}</span>／{p.rows.toLocaleString()}行／
+                        <span className={p.verified ? 'text-ok' : 'text-err'}>{p.verified ? '検証一致' : '検証失敗'}</span>
+                        {p.verifyError ? `（${p.verifyError}）` : ''}
+                        {p.fileId ? `／BoxファイルID ${p.fileId}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-end gap-2">
+                <label className="text-[11px] text-ink-soft">
+                  保存先フォルダを変更（BoxのフォルダID）:{' '}
+                  <input
+                    className="w-40 rounded border border-line bg-white px-2 py-1 font-mono text-[11.5px] text-ink"
+                    value={folderInput}
+                    onChange={(event) => setFolderInput(event.target.value)}
+                    placeholder="例: 123456789"
+                    disabled={busyAny}
+                  />
+                </label>
+                <button type="button" className={ANALYSIS_BTN_SECONDARY} onClick={() => void runFolder(folderInput.trim())} disabled={busyAny || folderInput.trim() === ''}>
+                  {busy === 'folder' ? '変更中…' : 'このフォルダに変更'}
+                </button>
+                <button type="button" className={ANALYSIS_BTN_SECONDARY} onClick={() => void runFolder('')} disabled={busyAny || !data.box.excelFolder}>
+                  自動（解析用Excel）に戻す
+                </button>
+              </div>
+            </div>
+
+            {/* 生成履歴 */}
+            <div className="rounded-md border border-line px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[12.5px] font-bold text-ink">生成履歴</h3>
+                <button
+                  type="button"
+                  className={ANALYSIS_BTN_SECONDARY}
+                  onClick={() => {
+                    setShowHistory((prev) => !prev);
+                    if (!showHistory) void refresh();
+                  }}
+                  disabled={busy === 'load'}
+                >
+                  {showHistory ? '生成履歴を閉じる' : '生成履歴を確認'}
+                </button>
+              </div>
+              {showHistory &&
+                (history.length === 0 ? (
+                  <p className="mt-2 text-[11.5px] text-ink-mute">生成履歴はまだありません。</p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {history.map((h) => {
+                      const badge = ANALYSIS_HISTORY_BADGE[h.status] ?? ANALYSIS_HISTORY_BADGE.failed;
+                      return (
+                        <li key={`${h.at}-${h.kind}`} className="rounded border border-line/70 px-2.5 py-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[11.5px] text-ink">
+                              <span className="font-semibold">{analysisKindLabel(h.kind)}</span>
+                              <span className="ml-2 text-ink-mute">
+                                {formatEpochJst(h.at)}・{h.period}
+                              </span>
+                            </p>
+                            <span className={`inline-flex items-center rounded-full border px-2 py-[1px] text-[10.5px] font-semibold ${badge.className}`}>{badge.label}</span>
+                          </div>
+                          <p className="mt-1 break-words text-[11px] leading-relaxed text-ink-soft">{h.message}</p>
+                          {h.files.length > 0 && (
+                            <ul className="mt-1 text-[10.5px] text-ink-mute">
+                              {h.files.map((f) => (
+                                <li key={f.fileName} className="break-all">
+                                  ・<span className="font-mono">{f.fileName}</span>（{f.rows.toLocaleString()}件
+                                  {f.fileId ? `・BoxファイルID ${f.fileId}` : ''}
+                                  {f.verified ? '・検証一致' : ''}）
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ))}
+            </div>
+          </>
+        )}
       </div>
     </section>
   );

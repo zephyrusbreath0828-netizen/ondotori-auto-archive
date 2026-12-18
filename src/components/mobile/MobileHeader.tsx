@@ -17,7 +17,7 @@ const NAV: Array<{ key: TabKey; label: string }> = [
   { key: 'box', label: 'BOX' },
 ];
 
-export const APP_VERSION = 'v1.3.0';
+export const APP_VERSION = 'v1.4.0';
 
 export function MobileHeader({
   tab,

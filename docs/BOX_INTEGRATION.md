@@ -151,7 +151,7 @@ PKCE について: Box は認可コードグラントで PKCE（`code_challenge`
 
 ## 7. 設計のみ: 日次自動バックアップ（未有効）
 
-> **v1.3.0 で実装済み。** 実際の実装は `src/server/routes/backup.ts`（日次CSV・重複排除・訂正履歴・保存後検証・Cron）と Box連携画面の「自動バックアップ」セクション。保存先は Box連携画面で選択したフォルダ直下（`ondotori_<serial>_<YYYY-MM-DD>.csv`）。Supabase は使用しない。以下は当初設計の記録。
+> **v1.3.0 で実装済み。** 実際の実装は `src/server/routes/backup.ts`（日次CSV・重複排除・訂正履歴・保存後検証・Cron）と Box連携画面の「自動バックアップ」セクション。保存先は Box連携画面で選択したフォルダ直下（v1.4.0 以降は `グループ名_機器名_yyyymmdd.csv`。旧 `ondotori_<serial>_<YYYY-MM-DD>.csv` も読み込み・更新対象として扱う）。Supabase は使用しない。以下は当初設計の記録。
 
 ### 保存構成
 
@@ -234,3 +234,20 @@ Vercel Cron（1日1回・CRON_SECRET で認証）
 - トークンの暗号化キーを紛失・変更すると再接続が必要（保存済みデータは消えないが復号不能）。
 - フォルダ一覧は 1 階層あたり最大 20,000 件（1000 件 × 20 ページ）まで。それを超えるフォルダは一覧が途中で切れる。
 - テスト保存は 1 ファイルのみ。複数回実行すると、同名がある場合は時刻付きの名前で増えていく（削除は最後に保存した1件のみ画面から可能）。
+
+---
+
+## v1.4.0 月次CSV・解析用Excel（実装済み）
+
+| 項目 | 内容 |
+|---|---|
+| 原本の日次CSV | `グループ名_機器名_yyyymmdd.csv`（同名機器は `_シリアル番号` を付ける。使用不可文字は `_` に置換。旧 `ondotori_<serial>_<date>.csv` も検索し、次の更新時に新名称へ移行）。削除・上書き・測定値の書き換えはしない |
+| 月次CSV | `グループ名_機器名_yyyymm.csv`（日次CSVから生成。観測日時昇順・`(観測日時, チャンネル名)` で重複除去・欠測日と空欄件数を記録・BOM+CRLF）。既存は Box の新バージョン（`If-Match` で更新競合を検出、旧版は Box が保持） |
+| 解析用Excel | `グループ名_機器名_yyyy.xlsx`。先頭シート「解析用」（対象年の全日付、測定項目ごとに 最高・最低・平均の3列、有効値0件の日は空欄）、年月別シート `yyyymm`（A列 観測日時、B列以降 測定項目ごとの列。同名項目は `CH1`,`CH2`…で区別）。1シート 1,048,575 行を超える月は `_2.xlsx` などに分割 |
+| 値の扱い | 数値として解釈できる測定値だけ数値セル（小数桁数は列の表示形式に反映）。空欄は空のセル（0にしない）。エラー値は文字列セルで保持し集計から除外 |
+| 集計 | 日別 最高＝有効値の最大、最低＝最小、平均＝算術平均（小数4桁で保持）。数式（MAXIFS等）ではなく生成時に計算した値を書き込む（Excel Online・各ビューアで再計算差が出ないことを優先。月次CSVが更新されたら再生成で反映） |
+| 保存先 | バックアップ先フォルダ直下に自動作成する `解析用Excel` フォルダ（BOX画面で Box フォルダID を指定して変更可）。保存後に再取得し、バイト数・SHA-256・シート名・行数を照合 |
+| 既存Excelの更新 | 初期状態は無効。新規保存で検証一致した Excel ができた後に「既存Excelの更新を有効にする」で有効化（それまでは `update` 指定を 409 で拒否）。更新は Box の新バージョンとして保存し `If-Match` で競合を検出 |
+| 状態 | Upstash Redis の `ondotori:analysis:state:v1`（AES-256-GCM・AAD `ondotori-analysis-state-v1`）。日次索引 `ondotori:backup:file:v1:<serial>:<date>` を読み取り専用で参照 |
+
+API: `GET /api/analysis/status`、`POST /api/analysis/monthly`、`POST /api/analysis/excel`、`GET /api/analysis/excel/download`、`POST /api/analysis/excel/save`、`POST /api/analysis/excel/folder`、`POST /api/analysis/update-policy`。

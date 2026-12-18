@@ -62,11 +62,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 import type {
+  AnalysisExcelGenerateResponse,
+  AnalysisExcelSaveResponse,
+  AnalysisMonthlyResponse,
+  AnalysisStatusResponse,
   BackupRunResponse,
   BackupSettingsSaveResponse,
   BackupStatusResponse,
   BackupVerifyResponse,
   BoxCheckResponse,
+  BoxFolderRef,
   BoxFoldersResponse,
   BoxSelectFolderResponse,
   BoxStatusResponse,
@@ -186,6 +191,31 @@ export const api = {
   backupRetry: () => request<BackupRunResponse>('/api/backup/retry', { method: 'POST', body: JSON.stringify({}) }),
   backupVerify: (date?: string) =>
     request<BackupVerifyResponse>('/api/backup/verify', { method: 'POST', body: JSON.stringify(date ? { date } : {}) }),
+
+  /* ===== v1.4.0: 月次CSV・解析用Excel ===== */
+  analysisStatus: (input: { serial?: string | null; year?: number | null } = {}) => {
+    const query = new URLSearchParams();
+    if (input.serial) query.set('serial', input.serial);
+    if (input.year) query.set('year', String(input.year));
+    const qs = query.toString();
+    return request<AnalysisStatusResponse>(`/api/analysis/status${qs ? `?${qs}` : ''}`);
+  },
+  analysisMonthly: (input: { serial: string; year: number }) =>
+    request<AnalysisMonthlyResponse>('/api/analysis/monthly', { method: 'POST', body: JSON.stringify(input) }),
+  analysisExcelGenerate: (input: { serial: string; year: number }) =>
+    request<AnalysisExcelGenerateResponse>('/api/analysis/excel', { method: 'POST', body: JSON.stringify(input) }),
+  analysisExcelSave: (input: { serial: string; year: number; update?: boolean }) =>
+    request<AnalysisExcelSaveResponse>('/api/analysis/excel/save', { method: 'POST', body: JSON.stringify(input) }),
+  analysisExcelFolder: (folderId: string) =>
+    request<{ excelFolder: BoxFolderRef | null; message: string }>('/api/analysis/excel/folder', {
+      method: 'POST',
+      body: JSON.stringify({ folderId }),
+    }),
+  analysisUpdatePolicy: (enabled: boolean) =>
+    request<{ excelUpdateEnabled: boolean; verifiedCount: number; message: string }>('/api/analysis/update-policy', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
 };
 
 export type { MonthRow };

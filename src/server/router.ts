@@ -11,6 +11,7 @@ import { checkLoginRate, clearLoginFailures, clearSessionCookie, clientIp, isAcc
 import { readCredentials } from './lib/webstorage.js';
 import { isSupabaseConfigured, supabaseMissingVars } from './lib/supabase.js';
 import { backupRetry, backupRun, backupSaveSettings, backupStatus, backupVerify, cronBackup } from './routes/backup.js';
+import { analysisExcelDownload, analysisExcelFolder, analysisExcelGenerate, analysisExcelSave, analysisMonthly, analysisStatus, analysisUpdatePolicy } from './routes/analysis.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -93,6 +94,15 @@ const ROUTES: Record<string, Route> = {
   '/backup/retry': { methods: ['POST'], run: backupRetry },
   '/backup/verify': { methods: ['POST'], run: backupVerify },
   '/cron/backup': { methods: ['GET'], run: cronBackup },
+
+  // v1.4.0: 月次CSV・解析用Excel（Box の日次CSVから生成。原本は削除しない）
+  '/analysis/status': { methods: ['GET'], run: analysisStatus },
+  '/analysis/monthly': { methods: ['POST'], run: analysisMonthly },
+  '/analysis/excel': { methods: ['POST'], run: analysisExcelGenerate },
+  '/analysis/excel/download': { methods: ['GET'], run: analysisExcelDownload },
+  '/analysis/excel/save': { methods: ['POST'], run: analysisExcelSave },
+  '/analysis/excel/folder': { methods: ['POST'], run: analysisExcelFolder },
+  '/analysis/update-policy': { methods: ['POST'], run: analysisUpdatePolicy },
 
   // v1.1.0: 月次CSV出力（7日以内の区間を1回で取得）
   '/monthly/chunk': { methods: ['POST'], run: fetchMonthlyChunk },

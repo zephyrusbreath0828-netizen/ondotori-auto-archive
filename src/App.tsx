@@ -35,8 +35,8 @@ function toErrorPayload(error: unknown): ApiErrorPayload {
   return { kind: 'network', message: error instanceof Error ? error.message : '不明なエラーが発生しました。' };
 }
 
-/** ヘッダーに出す3画面。それ以外はホーム配下の画面として扱う */
-const HEADER_TABS: TabKey[] = ['home', 'devices', 'history'];
+/** v1.3.0: ヘッダーに出す4画面（ホーム / 機器管理 / 取得履歴 / BOX）。それ以外はホーム配下の画面として扱う */
+const HEADER_TABS: TabKey[] = ['home', 'devices', 'history', 'box'];
 
 export default function App() {
   const [session, setSession] = useState<SessionInfo | null>(null);

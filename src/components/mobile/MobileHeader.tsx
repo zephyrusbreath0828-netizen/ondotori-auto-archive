@@ -5,7 +5,7 @@ import type { TabKey } from '../Tabs';
  * v1.1.5 モバイル版ヘッダー（md 未満のみ表示）
  *
  * 左: OAAアイコン / アプリ名 / バージョン、右: ハンバーガーメニュー。
- * ナビゲーションは「ホーム / 機器管理 / 取得履歴」の3つだけ。
+ * v1.3.0: ナビゲーションは「ホーム / 機器管理 / 取得履歴 / BOX」の4つ。Box接続・バックアップは BOX 画面に集約。
  * 月次CSV・月次データ取得・アーカイブ・接続テストは、ホームのデバイス選択後の操作パネルから開く
  * （ヘッダーの独立メニューとしては復活させない）。
  */
@@ -14,6 +14,7 @@ const NAV: Array<{ key: TabKey; label: string }> = [
   { key: 'home', label: 'ホーム' },
   { key: 'devices', label: '機器管理' },
   { key: 'history', label: '取得履歴' },
+  { key: 'box', label: 'BOX' },
 ];
 
 export const APP_VERSION = 'v1.3.0';
@@ -144,7 +145,7 @@ export function MobileHeader({
               </ul>
             </nav>
             <p className="px-4 py-3 text-[10.5px] leading-relaxed text-ink-mute">
-              月次CSV出力・月次データ取得・月次アーカイブは、ホームで機器を選択したあとの操作バーから開きます。
+              月次CSV出力・月次データ取得・月次アーカイブは、ホームで機器を選択したあとの操作バーから開きます。Boxの接続とバックアップは「BOX」から開きます。
             </p>
           </div>
         </>

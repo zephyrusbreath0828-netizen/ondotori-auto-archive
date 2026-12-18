@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import type { ApiErrorPayload, DeviceStatusItem, MonthlyDevice } from '../types';
+import type { ApiErrorPayload, BackupStatusResponse, DeviceStatusItem, MonthlyDevice } from '../types';
 import { api, ApiClientError } from '../lib/api';
 import { HEALTH_LABEL, HEALTH_TONE, judgeHealth, statusTimeLabel } from '../lib/deviceStatus';
 import { loadDevices, loadStatusCache, saveStatusCache } from '../lib/deviceStore';
@@ -12,7 +12,7 @@ import { clearFilters, loadFilters, saveFilters } from '../lib/homeStore';
 import { periodLabel, periodRange, type HomePeriodKey } from '../lib/homeStore';
 import { buildDeviceCsv, formatJst, type MergeOutcome, type MonthlyPoint } from '../lib/monthlyChunks';
 import { downloadCsv } from '../lib/csv';
-import { localInputToUnix, toLocalInputValue } from '../lib/format';
+import { formatEpochJst, localInputToUnix, toLocalInputValue } from '../lib/format';
 import { SERIES } from '../lib/models';
 import { effectiveSeries } from '../lib/seriesResolve';
 import type { TabKey } from '../components/Tabs';
@@ -25,7 +25,12 @@ import { fullTimeLabel } from '../components/TimeSeriesChart';
 import { mergeMonthlyPoints, planChunks } from '../lib/monthlyChunks';
 
 /**
- * v1.1.5 ホーム画面（操作の中心）
+ * v1.3.0 ホーム画面（おんどとり端末の観測データを見る画面）
+ *
+ * 01 機器状態・バックアップ状態の簡易表示 → 02〜07 観測データ（選択・期間・取得・最新値・統計・グラフ・一覧）→ 08〜10 装置の絞り込み・選択・診断・月次CSV等
+ * Box の接続設定・保存先フォルダ・バックアップ履歴は BOX 画面（ヘッダーメニュー）に移した。
+ *
+ * （以前の構成: v1.1.5 ホーム画面（操作の中心）
  *
  * ① デバイス検索・フィルター（シリーズ／データ取得可否／通信状態／検索。APIは呼ばない）
  * ② デバイス一覧（選択・通信状態・取得可否・最終診断日時・個別診断）
@@ -134,6 +139,7 @@ export function HomeView({
   const [notice, setNotice] = useState<string | null>(null);
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const [statusMap, setStatusMap] = useState<Record<string, DeviceStatusItem>>({});
+  const [statusCheckedAt, setStatusCheckedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const records = useSyncExternalStore(subscribeDiagnosis, getDiagnosisRecords);
@@ -143,7 +149,9 @@ export function HomeView({
   useEffect(() => {
     setDevices(loadDevices());
     setFilters(loadFilters());
-    setStatusMap(loadStatusCache().items);
+    const cached = loadStatusCache();
+    setStatusMap(cached.items);
+    setStatusCheckedAt(cached.checkedAt);
     setLoaded(true);
   }, []);
 
@@ -195,9 +203,19 @@ export function HomeView({
     [devices, selectedIds],
   );
   const workSelected = useMemo(() => selectedDevices.filter(isWorkTarget), [selectedDevices]);
+  /* v1.3.0: ホームは観測データ中心。選択（チェック）の有無に関係なく、観測対象（有効かつ親機以外）の全機器から選べる */
+  const selectableDevices = useMemo(
+    () => devices.filter((device) => device.enabled && device.role !== 'base'),
+    [devices],
+  );
   const displayDevice = useMemo(
-    () => workSelected.find((device) => device.id === activeDeviceId) ?? workSelected[0] ?? null,
-    [workSelected, activeDeviceId],
+    () =>
+      selectableDevices.find((device) => device.id === activeDeviceId) ??
+      workSelected.find((device) => device.id === activeDeviceId) ??
+      workSelected[0] ??
+      selectableDevices[0] ??
+      null,
+    [selectableDevices, workSelected, activeDeviceId],
   );
 
   /* 対象が変わったら、前の機器の取得結果は表示しない（現在の状態と混同しないため） */
@@ -213,6 +231,36 @@ export function HomeView({
     () => (displayDevice?.channels ?? []).map((channel) => ({ label: channel.label, unit: channel.unit })),
     [displayDevice],
   );
+
+  /* v1.3.0: 最高・最低・平均（機器の測定項目に追従。欠測とエラー値は除外。最高・最低は元の表記のまま） */
+  const channelStats = useMemo(() => {
+    if (!result || !result.recordSupported) return [] as Array<{ label: string; unit: string; minRaw: string | null; maxRaw: string | null; avg: number | null; count: number }>;
+    return channels.map((channel, index) => {
+      let min: number | null = null;
+      let max: number | null = null;
+      let minRaw: string | null = null;
+      let maxRaw: string | null = null;
+      let sum = 0;
+      let count = 0;
+      for (const point of result.points) {
+        const raw = point.values[index];
+        if (raw === null || raw === undefined || raw === '') continue;
+        const value = Number(raw);
+        if (!Number.isFinite(value)) continue;
+        if (min === null || value < min) {
+          min = value;
+          minRaw = raw;
+        }
+        if (max === null || value > max) {
+          max = value;
+          maxRaw = raw;
+        }
+        sum += value;
+        count += 1;
+      }
+      return { label: channel.label, unit: channel.unit, minRaw, maxRaw, avg: count > 0 ? sum / count : null, count };
+    });
+  }, [result, channels]);
 
   const targetsAll = useMemo(() => diagnosable(devices), [devices]);
   const targetsVisible = useMemo(() => diagnosable(visible), [visible]);
@@ -340,6 +388,7 @@ export function HomeView({
       if (item) nextStatus[serial] = item;
       saveStatusCache(nextStatus, statusResponse.checkedAt);
       setStatusMap(nextStatus);
+      setStatusCheckedAt(statusResponse.checkedAt);
 
       const verdict = judgeHealth(device, item, Math.floor(Date.now() / 1000));
       const recordSupported = Boolean(item?.recordSupported) && device.role !== 'base';
@@ -478,11 +527,421 @@ export function HomeView({
 
   return (
     <div>
+      {/* v1.3.0: 01 機器状態とバックアップ状態（ホームは観測データを確認する画面） */}
+      <section className="card mb-4" aria-label="機器状態">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
+          <div className="flex items-baseline gap-2">
+            <span className="font-mono text-[10px] font-bold text-accent">01</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">機器状態</h2>
+          </div>
+          <span className="text-[10.5px] text-ink-mute">最終データ取得: {statusCheckedAt ? formatEpochJst(statusCheckedAt) : '未取得'}</span>
+        </header>
+        <div className="px-4 py-4 md:px-5">
+          <HomeDeviceStatusSummary devices={devices} statusMap={statusMap} statusCheckedAt={statusCheckedAt} />
+        </div>
+      </section>
+
+      <div className="mb-4">
+        <HomeBackupCard onOpen={() => onNavigate('box')} />
+      </div>
+
+      <div className="space-y-5">
+      {/* 04 観測データ表示（PC・モバイル共通） */}
+      <section className="card">
+        <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
+          <div className="flex items-baseline gap-2">
+            <span className="font-mono text-[10px] font-bold text-accent">02</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">観測データ（機器選択・表示期間・取得）</h2>
+          </div>
+          <p className="text-[10.5px] text-ink-mute">1台ずつ取得します（APIの利用制限に配慮）。</p>
+        </header>
+
+        <div className="space-y-4 px-5 py-4">
+          <div className="grid gap-3 sm:grid-cols-[1fr_160px_auto] sm:items-end">
+            <div>
+              <label htmlFor="home-device" className="label">表示する機器（観測対象）</label>
+              <select
+                id="home-device"
+                className="input mt-0 h-10 px-2 text-[12.5px]"
+                value={displayDevice?.id ?? ''}
+                onChange={(event) => setActiveDeviceId(event.target.value || null)}
+                disabled={selectableDevices.length === 0 || phase === 'running'}
+              >
+                {selectableDevices.length === 0 && <option value="">観測対象の機器がありません</option>}
+                {selectableDevices.map((device) => (
+                  <option key={device.id} value={device.id}>
+                    {device.deviceName}（{device.model}／{device.serialNumber}）
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="home-period" className="label">表示期間</label>
+              <select
+                id="home-period"
+                className="input mt-0 h-10 px-2 text-[12.5px]"
+                value={periodKey}
+                onChange={(event) => handlePeriodChange(event.target.value as HomePeriodKey)}
+                disabled={phase === 'running'}
+              >
+                {PERIODS.map((period) => (
+                  <option key={period.key} value={period.key}>
+                    {period.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2 sm:justify-end">
+              <button
+                type="button"
+                className="btn-primary h-10 px-4 text-[13px]"
+                disabled={!displayDevice || phase === 'running'}
+                onClick={() => displayDevice && void runFetch(displayDevice)}
+              >
+                {phase === 'running' ? '取得中…' : '観測データを取得'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary h-10 px-3.5 text-[12.5px]"
+                disabled={!displayDevice || phase === 'running'}
+                onClick={() => displayDevice && void runFetch(displayDevice)}
+              >
+                {phase === 'running' ? '更新中…' : '表示データを更新'}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost h-10 px-3.5 text-[12.5px]"
+                disabled={!displayDevice || phase === 'running'}
+                onClick={() => displayDevice && onOpenCsv([displayDevice.serialNumber])}
+              >
+                月次CSVを出力
+              </button>
+            </div>
+          </div>
+
+          {periodKey === 'custom' && (
+            <div className="grid gap-3 rounded border border-line bg-paper/50 px-3 py-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="home-from" className="label">開始日時</label>
+                <input
+                  id="home-from"
+                  type="datetime-local"
+                  className="input px-2"
+                  value={customFrom}
+                  onChange={(event) => setCustomFrom(event.target.value)}
+                  disabled={phase === 'running'}
+                />
+              </div>
+              <div>
+                <label htmlFor="home-to" className="label">終了日時</label>
+                <input
+                  id="home-to"
+                  type="datetime-local"
+                  className="input px-2"
+                  value={customTo}
+                  onChange={(event) => setCustomTo(event.target.value)}
+                  disabled={phase === 'running'}
+                />
+              </div>
+              <p className="text-[10.5px] text-ink-mute sm:col-span-2">
+                任意期間は7日ごとに分割して取得します。期間を変更したら再度「観測データを取得」を押してください。
+              </p>
+            </div>
+          )}
+
+          {progress && (
+            <p className="font-mono text-[11px] text-ink-mute">
+              観測データを取得中… {progress.done} / {progress.total} 区間
+            </p>
+          )}
+
+          {phase === 'idle' && (
+            <p className="text-[12px] leading-relaxed text-ink-soft">
+              {displayDevice
+                ? `${displayDevice.deviceName}（${displayDevice.model}／${displayDevice.serialNumber}）を表示します。「観測データを取得」を押してください（取得済みの表示データは「表示データを更新」で再取得できます）。`
+                : '観測対象の機器がありません。「機器管理」で有効な機器（子機）を登録してください。'}
+            </p>
+          )}
+          {phase === 'running' && <p className="font-mono text-[11.5px] text-ink-mute">APIに接続しています…</p>}
+
+          {phase === 'error' && (
+            <div className="space-y-3">
+              <div className="rounded border border-err/30 bg-err/[0.05] px-4 py-3">
+                <p className="text-[13px] font-bold text-err">API接続に失敗しました。</p>
+                {apiError && (
+                  <>
+                    <p className="mt-1 text-[12px] leading-relaxed text-ink-soft">{apiError.message}</p>
+                    <p className="mt-1.5 font-mono text-[10.5px] text-ink-mute">
+                      エラー種別: {apiError.kind}
+                      {apiError.httpStatus !== undefined ? ` · HTTP ${apiError.httpStatus}` : ''}
+                      {apiError.apiCode !== undefined ? ` · APIコード ${apiError.apiCode}` : ''}
+                    </p>
+                    {apiError.hint && <p className="mt-1 text-[11px] text-ink-soft">{apiError.hint}</p>}
+                  </>
+                )}
+              </div>
+              {displayDevice && (
+                <p className="text-[11.5px] text-ink-soft">
+                  対象: {displayDevice.deviceName}（{displayDevice.model}／{displayDevice.serialNumber}）
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary h-9 px-3 text-[12.5px]"
+                  onClick={() => displayDevice && void runFetch(displayDevice)}
+                >
+                  再試行
+                </button>
+                {displayDevice && (
+                  <button
+                    type="button"
+                    className="btn-ghost h-9 px-3 text-[12px]"
+                    onClick={() => handleDiagnoseOne(displayDevice)}
+                  >
+                    この機器を診断
+                  </button>
+                )}
+              </div>
+              <p className="text-[10.5px] text-ink-mute">過去の取得結果は表示していません（現在の状態と混同しないため）。</p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 05 接続状態・最新値（取得後） */}
+      {phase === 'done' && result && (
+        <section className="card">
+          <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-[10px] font-bold text-accent">03</span>
+              <h2 className="text-[13px] font-bold tracking-tight text-ink">取得結果</h2>
+            </div>
+            <p className="text-[10.5px] text-ink-mute">この結果は {statusTimeLabel(result.fetchedAt)} 時点の取得内容です。</p>
+          </header>
+
+          <div className="space-y-3 px-5 py-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-ok/30 bg-ok/[0.07] px-2.5 py-[3px] text-[11px] font-semibold text-ok">
+                API接続成功
+              </span>
+              {shownVerdict && (
+                <span className={`rounded-full border px-2.5 py-[3px] text-[11px] font-semibold ${statusTone}`}>
+                  機器の通信状態: {HEALTH_LABEL[shownVerdict.health]}
+                </span>
+              )}
+              {result.truncatedChunks > 0 && (
+                <span className="rounded-full border border-warn/30 bg-warn/[0.07] px-2.5 py-[3px] text-[10.5px] text-warn">
+                  API件数上限により一部の区間が途中終了
+                </span>
+              )}
+            </div>
+
+            {result.unsupported && (
+              <div className="rounded border border-warn/30 bg-warn/[0.06] px-4 py-3">
+                <p className="text-[12.5px] font-bold text-warn">この機種の観測データ取得機能は現在未対応です。</p>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                  機器情報（現在値・最終更新）は取得できています。履歴データ（/devices/data）の対象機種ではないため、
+                  グラフと月次CSVは作成できません。
+                </p>
+              </div>
+            )}
+
+            {result.emptyReason && (
+              <div className="rounded border border-line bg-paper/60 px-4 py-3">
+                <p className="text-[12.5px] font-semibold text-ink">{result.emptyReason}</p>
+                <p className="mt-1 text-[11px] text-ink-mute">
+                  期間を変更するか（現在: {periodLabel(periodKey)}）、時間をおいて再取得してください。
+                </p>
+              </div>
+            )}
+
+            {shownVerdict?.health === 'stopped' && (
+              <div className="rounded border border-err/30 bg-err/[0.05] px-4 py-3">
+                <p className="text-[12.5px] font-bold text-err">機器のデータ更新が停止している可能性があります。</p>
+                <p className="mt-1 text-[11.5px] text-ink-soft">
+                  最終更新: <span className="num">{statusTimeLabel(result.item?.currentAt ?? result.item?.recordAt)}</span>
+                  {result.item?.battery ? ` · 電池 ${result.item.battery}` : ''}
+                </p>
+              </div>
+            )}
+
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <Metric label="API接続" value="成功" sub={`HTTP 応答あり / ${statusTimeLabel(result.fetchedAt)}`} tone="ok" />
+              <Metric
+                label="機器の通信状態"
+                value={shownVerdict ? HEALTH_LABEL[shownVerdict.health] : '—'}
+                sub={shownVerdict?.reason}
+                tone={shownVerdict?.health === 'normal' ? 'ok' : shownVerdict?.health === 'unknown' ? undefined : 'warn'}
+              />
+              <Metric
+                label="最終更新"
+                value={statusTimeLabel(result.item?.currentAt ?? result.item?.recordAt)}
+                sub={result.item?.recordAt ? `記録データ最終 ${statusTimeLabel(result.item.recordAt)}` : '現在値の最終測定時刻'}
+              />
+              <Metric
+                label="データ取得結果"
+                value={result.recordSupported ? `${result.points.length.toLocaleString('ja-JP')} 件` : '対象外'}
+                sub={
+                  result.recordSupported
+                    ? `${periodLabel(periodKey)} / ${result.chunks} 区間${result.merge ? ` / 重複除去 ${result.merge.duplicates} 件` : ''}`
+                    : '履歴データの取得対象ではありません'
+                }
+                tone={result.recordSupported && result.points.length > 0 ? 'ok' : undefined}
+              />
+            </div>
+
+            {result.merge && !result.merge.intervalKnown && result.points.length > 0 && (
+              <p className="text-[10.5px] text-ink-mute">
+                記録間隔が未設定のため、欠測件数は算定していません（「機器管理」で記録間隔を設定すると算定できます）。
+              </p>
+            )}
+            {result.merge?.intervalKnown && result.merge.missing > 0 && (
+              <p className="text-[10.5px] text-warn">
+                欠測と推定される時点が {result.merge.missing.toLocaleString('ja-JP')} 件あります（{result.merge.gaps.length} 区間）。
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                className="btn-secondary h-9 px-3 text-[12px]"
+                onClick={() => onOpenCsv(displayDevice ? [displayDevice.serialNumber] : [])}
+              >
+                この機器の月次CSVを取得
+              </button>
+              <button
+                type="button"
+                className="btn-ghost h-9 px-3 text-[12px]"
+                disabled={result.points.length === 0}
+                onClick={handleExportCsv}
+              >
+                表示中のデータをCSV
+              </button>
+              <button
+                type="button"
+                className="btn-ghost h-9 px-3 text-[12px]"
+                onClick={() => displayDevice && void runFetch(displayDevice)}
+              >
+                再取得
+              </button>
+              <button
+                type="button"
+                className="btn-ghost h-9 px-3 text-[12px]"
+                disabled={!result.device.enabled || run.running}
+                onClick={() => handleDiagnoseOne(result.device)}
+              >
+                この機器を診断
+              </button>
+              <button type="button" className="btn-ghost h-9 px-3 text-[12px]" onClick={() => onNavigate('test')}>
+                接続テスト（詳細診断）
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 06 最新観測データ */}
+      {result && result.item && result.item.lastValues.length > 0 && (
+        <section className="card">
+          <header className="flex items-baseline gap-2 border-b border-line px-5 py-3.5">
+            <span className="font-mono text-[10px] font-bold text-accent">04</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">最新観測値</h2>
+          </header>
+          <div className="px-5 py-4">
+            <LatestValues
+              channels={channels}
+              values={result.item.lastValues}
+              observedAt={statusTimeLabel(result.item.recordAt ?? result.item.currentAt)}
+              sourceLabel={result.item.recordAt ? '記録データ最終値' : '現在値'}
+              battery={result.item.battery}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* 05 統計（最高・最低・平均） */}
+      {result && result.recordSupported && result.points.length > 0 && (
+        <section className="card">
+          <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-[10px] font-bold text-accent">05</span>
+              <h2 className="text-[13px] font-bold tracking-tight text-ink">最高・最低・平均</h2>
+            </div>
+            <p className="text-[10.5px] text-ink-mute">{periodLabel(periodKey)} / 取得データ {result.points.length.toLocaleString('ja-JP')} 件から算出</p>
+          </header>
+          <div className="overflow-x-auto px-5 py-4">
+            <table className="min-w-full text-left text-[12px]">
+              <thead>
+                <tr className="border-b border-line text-[10px] uppercase tracking-[0.1em] text-ink-mute">
+                  <th className="py-1.5 pr-3 font-semibold">チャンネル</th>
+                  <th className="py-1.5 pr-3 font-semibold">最高</th>
+                  <th className="py-1.5 pr-3 font-semibold">最低</th>
+                  <th className="py-1.5 pr-3 font-semibold">平均</th>
+                  <th className="py-1.5 pr-3 font-semibold">単位</th>
+                  <th className="py-1.5 pr-3 font-semibold">有効データ数</th>
+                </tr>
+              </thead>
+              <tbody>
+                {channelStats.map((stat, index) => (
+                  <tr key={`${stat.label}-${index}`} className="border-b border-line/60">
+                    <td className="py-1.5 pr-3 font-semibold text-ink">CH{index + 1} {stat.label}</td>
+                    <td className="num py-1.5 pr-3 text-ink">{stat.maxRaw ?? '—'}</td>
+                    <td className="num py-1.5 pr-3 text-ink">{stat.minRaw ?? '—'}</td>
+                    <td className="num py-1.5 pr-3 text-ink">{stat.avg === null ? '—' : stat.avg.toFixed(2)}</td>
+                    <td className="py-1.5 pr-3 text-ink-soft">{stat.unit}</td>
+                    <td className="num py-1.5 pr-3 text-ink-soft">{stat.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-[10.5px] leading-relaxed text-ink-mute">
+              測定項目と単位は機器の設定（チャンネル）に従います（温度以外の項目にも対応）。欠測（空欄）とエラー値（E0〜E3）は集計から除きます。最高・最低は元の測定値の表記のまま、平均は小数2桁で表示します。
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* 06 グラフ */}
+      {result && result.recordSupported && result.points.length > 0 && (
+        <section className="card">
+          <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-[10px] font-bold text-accent">06</span>
+              <h2 className="text-[13px] font-bold tracking-tight text-ink">時系列グラフ</h2>
+            </div>
+            <p className="text-[10.5px] text-ink-mute">
+              {periodLabel(periodKey)}: <span className="num">{statusTimeLabel(result.from)}</span> 〜{' '}
+              <span className="num">{statusTimeLabel(result.to)}</span>
+            </p>
+          </header>
+          <div className="px-5 py-4">
+            <TimeSeriesChart points={result.points} channels={channels} />
+            <p className="mt-2 text-[10.5px] text-ink-mute">
+              グラフは描画用に間引いています（元データ {result.points.length.toLocaleString('ja-JP')} 件）。CSVは間引きません。
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* 08 一覧 */}
+      {result && result.recordSupported && result.points.length > 0 && (
+        <section className="card">
+          <header className="flex items-baseline gap-2 border-b border-line px-5 py-3.5">
+            <span className="font-mono text-[10px] font-bold text-accent">07</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">観測データ一覧</h2>
+          </header>
+          <div className="px-5 py-4">
+            <ObservationDataTable points={result.points} channels={channels} />
+          </div>
+        </section>
+      )}
+      </div>
       {/* ===== モバイル版ホーム（767px以下）: カード型UI ===== */}
       <div className="space-y-3.5 pb-40 md:hidden">
         <div className="flex items-end justify-between gap-2 pt-0.5">
           <div className="min-w-0">
-            <h1 className="text-[19px] font-bold leading-tight tracking-tightest text-ink">デバイス一覧</h1>
+            <h1 className="text-[19px] font-bold leading-tight tracking-tightest text-ink">ホーム</h1>
             <p className="mt-0.5 text-[11.5px] leading-snug text-ink-mute">
               登録 {devices.length}台・通常非表示 {hidden.length}台・診断済み {diagnosedCount}台
             </p>
@@ -688,8 +1147,8 @@ export function HomeView({
           <div>
             <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">ホーム</h1>
             <p className="mt-1 max-w-[760px] text-[12px] leading-relaxed text-ink-mute">
-              診断結果で機器を絞り込み、選択した機器の観測データ取得・月次CSV出力・月次アーカイブをまとめて実行します。
-              起動時の自動診断は行いません。絞り込みは保存済みの結果だけを使い、APIは呼びません。
+              登録機器の状態と観測データ（最新値・CH1/CH2などの測定値・時系列グラフ・最高/最低/平均）を確認し、観測データの取得・更新・月次CSV出力を行います。
+              Box の接続設定・保存先・バックアップ履歴はヘッダーの「BOX」にまとめています。起動時の自動診断は行いません。
             </p>
           </div>
           <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.3.0</span>
@@ -724,8 +1183,8 @@ export function HomeView({
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex items-baseline gap-2">
-            <span className="font-mono text-[10px] font-bold text-accent">01</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">デバイス検索・フィルター</h2>
+            <span className="font-mono text-[10px] font-bold text-accent">08</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">機器の絞り込み・検索</h2>
           </div>
           <p className="text-[10.5px] text-ink-mute">
             表示中 <span className="num">{visible.length}</span>台 / 登録 <span className="num">{devices.length}</span>台
@@ -874,8 +1333,8 @@ export function HomeView({
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex flex-wrap items-baseline gap-2">
-            <span className="font-mono text-[10px] font-bold text-accent">02</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">デバイス一覧</h2>
+            <span className="font-mono text-[10px] font-bold text-accent">09</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">登録機器一覧（選択・診断）</h2>
             <span className="rounded-full border border-line bg-paper px-2 py-[2px] text-[10px] font-semibold text-ink-mute">
               選択中 {selectedDevices.length}台
             </span>
@@ -1022,8 +1481,8 @@ export function HomeView({
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex items-baseline gap-2">
-            <span className="font-mono text-[10px] font-bold text-accent">03</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">操作パネル</h2>
+            <span className="font-mono text-[10px] font-bold text-accent">10</span>
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">操作パネル（月次CSV・一括取得・アーカイブ）</h2>
           </div>
           <p className="text-[10.5px] text-ink-mute">
             選択中 <span className="num">{selectedDevices.length}</span>台（データ取得対象 {workSelected.length}台）
@@ -1106,357 +1565,6 @@ export function HomeView({
       </section>
       </div>
 
-      {/* 04〜08 観測データ表示（PC・モバイル共通） */}
-      <div className="mt-5 space-y-5">
-      {/* v1.2.0: Box連携への入口（PC・モバイル共通） */}
-      <section className="card">
-        <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between md:px-5">
-          <div>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">Box連携（バックアップ）</h2>
-            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-mute">
-              Boxへの接続、バックアップ先フォルダの選択、テストCSVの保存と検証、日次自動バックアップ（初期状態は無効）の設定を行います。
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary min-h-11 w-full shrink-0 px-3.5 text-[12.5px] sm:w-auto"
-            onClick={() => onNavigate('box')}
-          >
-            Box連携を開く
-          </button>
-        </div>
-      </section>
-      {/* 04 観測データ表示（PC・モバイル共通） */}
-      <section className="card">
-        <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
-          <div className="flex items-baseline gap-2">
-            <span className="font-mono text-[10px] font-bold text-accent">04</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">観測データ表示（接続確認）</h2>
-          </div>
-          <p className="text-[10.5px] text-ink-mute">1台ずつ取得します（APIの利用制限に配慮）。</p>
-        </header>
-
-        <div className="space-y-4 px-5 py-4">
-          <div className="grid gap-3 sm:grid-cols-[1fr_160px_auto] sm:items-end">
-            <div>
-              <label htmlFor="home-device" className="label">表示する機器（選択中）</label>
-              <select
-                id="home-device"
-                className="input mt-0 h-10 px-2 text-[12.5px]"
-                value={displayDevice?.id ?? ''}
-                onChange={(event) => setActiveDeviceId(event.target.value || null)}
-                disabled={workSelected.length === 0 || phase === 'running'}
-              >
-                {workSelected.length === 0 && <option value="">選択中の機器がありません</option>}
-                {workSelected.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {device.deviceName}（{device.model}／{device.serialNumber}）
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="home-period" className="label">表示期間</label>
-              <select
-                id="home-period"
-                className="input mt-0 h-10 px-2 text-[12.5px]"
-                value={periodKey}
-                onChange={(event) => handlePeriodChange(event.target.value as HomePeriodKey)}
-                disabled={phase === 'running'}
-              >
-                {PERIODS.map((period) => (
-                  <option key={period.key} value={period.key}>
-                    {period.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="button"
-              className="btn-primary h-10 px-4 text-[13px]"
-              disabled={!displayDevice || phase === 'running'}
-              onClick={() => displayDevice && void runFetch(displayDevice)}
-            >
-              {phase === 'running' ? '取得中…' : '観測データを取得'}
-            </button>
-          </div>
-
-          {periodKey === 'custom' && (
-            <div className="grid gap-3 rounded border border-line bg-paper/50 px-3 py-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="home-from" className="label">開始日時</label>
-                <input
-                  id="home-from"
-                  type="datetime-local"
-                  className="input px-2"
-                  value={customFrom}
-                  onChange={(event) => setCustomFrom(event.target.value)}
-                  disabled={phase === 'running'}
-                />
-              </div>
-              <div>
-                <label htmlFor="home-to" className="label">終了日時</label>
-                <input
-                  id="home-to"
-                  type="datetime-local"
-                  className="input px-2"
-                  value={customTo}
-                  onChange={(event) => setCustomTo(event.target.value)}
-                  disabled={phase === 'running'}
-                />
-              </div>
-              <p className="text-[10.5px] text-ink-mute sm:col-span-2">
-                任意期間は7日ごとに分割して取得します。期間を変更したら再度「観測データを取得」を押してください。
-              </p>
-            </div>
-          )}
-
-          {progress && (
-            <p className="font-mono text-[11px] text-ink-mute">
-              観測データを取得中… {progress.done} / {progress.total} 区間
-            </p>
-          )}
-
-          {phase === 'idle' && (
-            <p className="text-[12px] leading-relaxed text-ink-soft">
-              {displayDevice
-                ? `${displayDevice.deviceName}（${displayDevice.model}／${displayDevice.serialNumber}）を表示します。「観測データを取得」を押してください。`
-                : '一覧で機器を選択してください。選択した機器の中から表示する機器を選べます。'}
-            </p>
-          )}
-          {phase === 'running' && <p className="font-mono text-[11.5px] text-ink-mute">APIに接続しています…</p>}
-
-          {phase === 'error' && (
-            <div className="space-y-3">
-              <div className="rounded border border-err/30 bg-err/[0.05] px-4 py-3">
-                <p className="text-[13px] font-bold text-err">API接続に失敗しました。</p>
-                {apiError && (
-                  <>
-                    <p className="mt-1 text-[12px] leading-relaxed text-ink-soft">{apiError.message}</p>
-                    <p className="mt-1.5 font-mono text-[10.5px] text-ink-mute">
-                      エラー種別: {apiError.kind}
-                      {apiError.httpStatus !== undefined ? ` · HTTP ${apiError.httpStatus}` : ''}
-                      {apiError.apiCode !== undefined ? ` · APIコード ${apiError.apiCode}` : ''}
-                    </p>
-                    {apiError.hint && <p className="mt-1 text-[11px] text-ink-soft">{apiError.hint}</p>}
-                  </>
-                )}
-              </div>
-              {displayDevice && (
-                <p className="text-[11.5px] text-ink-soft">
-                  対象: {displayDevice.deviceName}（{displayDevice.model}／{displayDevice.serialNumber}）
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  className="btn-secondary h-9 px-3 text-[12.5px]"
-                  onClick={() => displayDevice && void runFetch(displayDevice)}
-                >
-                  再試行
-                </button>
-                {displayDevice && (
-                  <button
-                    type="button"
-                    className="btn-ghost h-9 px-3 text-[12px]"
-                    onClick={() => handleDiagnoseOne(displayDevice)}
-                  >
-                    この機器を診断
-                  </button>
-                )}
-              </div>
-              <p className="text-[10.5px] text-ink-mute">過去の取得結果は表示していません（現在の状態と混同しないため）。</p>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* 05 接続状態・最新値（取得後） */}
-      {phase === 'done' && result && (
-        <section className="card">
-          <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-[10px] font-bold text-accent">05</span>
-              <h2 className="text-[13px] font-bold tracking-tight text-ink">接続状態と取得結果</h2>
-            </div>
-            <p className="text-[10.5px] text-ink-mute">この結果は {statusTimeLabel(result.fetchedAt)} 時点の取得内容です。</p>
-          </header>
-
-          <div className="space-y-3 px-5 py-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full border border-ok/30 bg-ok/[0.07] px-2.5 py-[3px] text-[11px] font-semibold text-ok">
-                API接続成功
-              </span>
-              {shownVerdict && (
-                <span className={`rounded-full border px-2.5 py-[3px] text-[11px] font-semibold ${statusTone}`}>
-                  機器の通信状態: {HEALTH_LABEL[shownVerdict.health]}
-                </span>
-              )}
-              {result.truncatedChunks > 0 && (
-                <span className="rounded-full border border-warn/30 bg-warn/[0.07] px-2.5 py-[3px] text-[10.5px] text-warn">
-                  API件数上限により一部の区間が途中終了
-                </span>
-              )}
-            </div>
-
-            {result.unsupported && (
-              <div className="rounded border border-warn/30 bg-warn/[0.06] px-4 py-3">
-                <p className="text-[12.5px] font-bold text-warn">この機種の観測データ取得機能は現在未対応です。</p>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
-                  機器情報（現在値・最終更新）は取得できています。履歴データ（/devices/data）の対象機種ではないため、
-                  グラフと月次CSVは作成できません。
-                </p>
-              </div>
-            )}
-
-            {result.emptyReason && (
-              <div className="rounded border border-line bg-paper/60 px-4 py-3">
-                <p className="text-[12.5px] font-semibold text-ink">{result.emptyReason}</p>
-                <p className="mt-1 text-[11px] text-ink-mute">
-                  期間を変更するか（現在: {periodLabel(periodKey)}）、時間をおいて再取得してください。
-                </p>
-              </div>
-            )}
-
-            {shownVerdict?.health === 'stopped' && (
-              <div className="rounded border border-err/30 bg-err/[0.05] px-4 py-3">
-                <p className="text-[12.5px] font-bold text-err">機器のデータ更新が停止している可能性があります。</p>
-                <p className="mt-1 text-[11.5px] text-ink-soft">
-                  最終更新: <span className="num">{statusTimeLabel(result.item?.currentAt ?? result.item?.recordAt)}</span>
-                  {result.item?.battery ? ` · 電池 ${result.item.battery}` : ''}
-                </p>
-              </div>
-            )}
-
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              <Metric label="API接続" value="成功" sub={`HTTP 応答あり / ${statusTimeLabel(result.fetchedAt)}`} tone="ok" />
-              <Metric
-                label="機器の通信状態"
-                value={shownVerdict ? HEALTH_LABEL[shownVerdict.health] : '—'}
-                sub={shownVerdict?.reason}
-                tone={shownVerdict?.health === 'normal' ? 'ok' : shownVerdict?.health === 'unknown' ? undefined : 'warn'}
-              />
-              <Metric
-                label="最終更新"
-                value={statusTimeLabel(result.item?.currentAt ?? result.item?.recordAt)}
-                sub={result.item?.recordAt ? `記録データ最終 ${statusTimeLabel(result.item.recordAt)}` : '現在値の最終測定時刻'}
-              />
-              <Metric
-                label="データ取得結果"
-                value={result.recordSupported ? `${result.points.length.toLocaleString('ja-JP')} 件` : '対象外'}
-                sub={
-                  result.recordSupported
-                    ? `${periodLabel(periodKey)} / ${result.chunks} 区間${result.merge ? ` / 重複除去 ${result.merge.duplicates} 件` : ''}`
-                    : '履歴データの取得対象ではありません'
-                }
-                tone={result.recordSupported && result.points.length > 0 ? 'ok' : undefined}
-              />
-            </div>
-
-            {result.merge && !result.merge.intervalKnown && result.points.length > 0 && (
-              <p className="text-[10.5px] text-ink-mute">
-                記録間隔が未設定のため、欠測件数は算定していません（「機器管理」で記録間隔を設定すると算定できます）。
-              </p>
-            )}
-            {result.merge?.intervalKnown && result.merge.missing > 0 && (
-              <p className="text-[10.5px] text-warn">
-                欠測と推定される時点が {result.merge.missing.toLocaleString('ja-JP')} 件あります（{result.merge.gaps.length} 区間）。
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-              <button
-                type="button"
-                className="btn-secondary h-9 px-3 text-[12px]"
-                onClick={() => onOpenCsv(displayDevice ? [displayDevice.serialNumber] : [])}
-              >
-                この機器の月次CSVを取得
-              </button>
-              <button
-                type="button"
-                className="btn-ghost h-9 px-3 text-[12px]"
-                disabled={result.points.length === 0}
-                onClick={handleExportCsv}
-              >
-                表示中のデータをCSV
-              </button>
-              <button
-                type="button"
-                className="btn-ghost h-9 px-3 text-[12px]"
-                onClick={() => displayDevice && void runFetch(displayDevice)}
-              >
-                再取得
-              </button>
-              <button
-                type="button"
-                className="btn-ghost h-9 px-3 text-[12px]"
-                disabled={!result.device.enabled || run.running}
-                onClick={() => handleDiagnoseOne(result.device)}
-              >
-                この機器を診断
-              </button>
-              <button type="button" className="btn-ghost h-9 px-3 text-[12px]" onClick={() => onNavigate('test')}>
-                接続テスト（詳細診断）
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 06 最新観測データ */}
-      {result && result.item && result.item.lastValues.length > 0 && (
-        <section className="card">
-          <header className="flex items-baseline gap-2 border-b border-line px-5 py-3.5">
-            <span className="font-mono text-[10px] font-bold text-accent">06</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">最新観測データ</h2>
-          </header>
-          <div className="px-5 py-4">
-            <LatestValues
-              channels={channels}
-              values={result.item.lastValues}
-              observedAt={statusTimeLabel(result.item.recordAt ?? result.item.currentAt)}
-              sourceLabel={result.item.recordAt ? '記録データ最終値' : '現在値'}
-              battery={result.item.battery}
-            />
-          </div>
-        </section>
-      )}
-
-      {/* 07 グラフ */}
-      {result && result.recordSupported && result.points.length > 0 && (
-        <section className="card">
-          <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-5 py-3.5">
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-[10px] font-bold text-accent">07</span>
-              <h2 className="text-[13px] font-bold tracking-tight text-ink">観測データグラフ</h2>
-            </div>
-            <p className="text-[10.5px] text-ink-mute">
-              {periodLabel(periodKey)}: <span className="num">{statusTimeLabel(result.from)}</span> 〜{' '}
-              <span className="num">{statusTimeLabel(result.to)}</span>
-            </p>
-          </header>
-          <div className="px-5 py-4">
-            <TimeSeriesChart points={result.points} channels={channels} />
-            <p className="mt-2 text-[10.5px] text-ink-mute">
-              グラフは描画用に間引いています（元データ {result.points.length.toLocaleString('ja-JP')} 件）。CSVは間引きません。
-            </p>
-          </div>
-        </section>
-      )}
-
-      {/* 08 一覧 */}
-      {result && result.recordSupported && result.points.length > 0 && (
-        <section className="card">
-          <header className="flex items-baseline gap-2 border-b border-line px-5 py-3.5">
-            <span className="font-mono text-[10px] font-bold text-accent">08</span>
-            <h2 className="text-[13px] font-bold tracking-tight text-ink">観測データ一覧</h2>
-          </header>
-          <div className="px-5 py-4">
-            <ObservationDataTable points={result.points} channels={channels} />
-          </div>
-        </section>
-      )}
-      </div>
     </div>
   );
 }
@@ -1686,4 +1794,200 @@ export async function fetchPeriodPoints(input: PeriodFetchInput): Promise<Period
     from: input.from,
     to: input.to,
   };
+}
+
+
+/* ============================================================================
+ * v1.3.0: ホーム画面の「01 機器状態」（観測データ中心のホーム）
+ * このブラウザに保存済みの状態キャッシュ（直近の個別取得時）だけを使い、起動時に追加の API は呼ばない。
+ * ========================================================================== */
+
+function HomeDeviceStatusSummary({
+  devices,
+  statusMap,
+  statusCheckedAt,
+}: {
+  devices: MonthlyDevice[];
+  statusMap: Record<string, DeviceStatusItem>;
+  statusCheckedAt: number | null;
+}) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rows = devices.map((device) => {
+    const item = statusMap[device.serialNumber] ?? null;
+    const verdict = judgeHealth(device, item, nowSec);
+    const observedAt = item ? item.recordAt ?? item.currentAt : null;
+    const fetch: 'ok' | 'error' | 'unknown' = !item ? 'unknown' : item.error || item.found === false ? 'error' : 'ok';
+    return { device, item, verdict, observedAt, fetch };
+  });
+  const work = rows.filter((row) => row.device.enabled && row.device.role !== 'base');
+  const okCount = work.filter((row) => row.fetch === 'ok').length;
+  const errCount = work.filter((row) => row.fetch === 'error').length;
+  const unknownCount = work.length - okCount - errCount;
+  const countHealth = (health: string): number => work.filter((row) => row.verdict.health === health).length;
+  const abnormal = countHealth('delayed') + countHealth('error') + countHealth('stopped');
+  const latestObserved = rows.reduce<number | null>(
+    (latest, row) => (row.observedAt !== null && (latest === null || row.observedAt > latest) ? row.observedAt : latest),
+    null,
+  );
+  const shown = rows.slice(0, 50);
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <Metric label="登録機器数" value={`${devices.length} 台`} sub={`観測対象（有効・子機） ${work.length} 台`} />
+        <Metric
+          label="通信状態"
+          value={work.length === 0 ? '—' : abnormal === 0 ? 'すべて正常' : `異常 ${abnormal} 台`}
+          sub={`正常更新 ${countHealth('normal')}・更新遅延 ${countHealth('delayed')}・通信エラー ${countHealth('error')}・停止疑い ${countHealth('stopped')}・未確認 ${countHealth('unknown')}`}
+          tone={work.length === 0 ? undefined : abnormal === 0 ? 'ok' : 'warn'}
+        />
+        <Metric label="最終観測日時" value={latestObserved ? statusTimeLabel(latestObserved) : '—'} sub="取得済みデータで最も新しい観測時刻" />
+        <Metric label="最終データ取得日時" value={statusCheckedAt ? formatEpochJst(statusCheckedAt) : '—'} sub="このブラウザで最後に観測データを取得した時刻" />
+        <Metric
+          label="取得結果（成功・失敗）"
+          value={work.length === 0 ? '—' : `成功 ${okCount} / 失敗 ${errCount}`}
+          sub={`未確認 ${unknownCount} 台（まだ状態を取得していません）`}
+          tone={errCount > 0 ? 'warn' : okCount > 0 ? 'ok' : undefined}
+        />
+      </div>
+
+      {devices.length === 0 ? (
+        <p className="text-[12px] text-ink-soft">登録機器がありません。「機器管理」から機器を登録してください。</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-[11.5px]">
+            <thead>
+              <tr className="border-b border-line text-[10px] uppercase tracking-[0.1em] text-ink-mute">
+                <th className="py-1.5 pr-3 font-semibold">機器</th>
+                <th className="py-1.5 pr-3 font-semibold">通信状態</th>
+                <th className="py-1.5 pr-3 font-semibold">最終観測日時</th>
+                <th className="py-1.5 pr-3 font-semibold">最終データ取得日時</th>
+                <th className="py-1.5 pr-3 font-semibold">取得結果</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => (
+                <tr key={row.device.id} className="border-b border-line/60">
+                  <td className="py-1.5 pr-3">
+                    <span className="font-semibold text-ink">{row.device.deviceName}</span>{' '}
+                    <span className="font-mono text-[10px] text-ink-mute">{row.device.model}／{row.device.serialNumber}</span>
+                  </td>
+                  <td className="py-1.5 pr-3">
+                    <span className={`inline-flex items-center rounded-full border px-2 py-[1px] text-[10.5px] font-semibold ${HEALTH_TONE[row.verdict.health]}`}>
+                      {row.device.role === 'base' ? '親機（対象外）' : HEALTH_LABEL[row.verdict.health]}
+                    </span>
+                  </td>
+                  <td className="num py-1.5 pr-3 text-ink">{row.observedAt ? statusTimeLabel(row.observedAt) : '—'}</td>
+                  <td className="num py-1.5 pr-3 text-ink">{statusCheckedAt ? formatEpochJst(statusCheckedAt) : '—'}</td>
+                  <td className={`py-1.5 pr-3 font-semibold ${row.fetch === 'ok' ? 'text-ok' : row.fetch === 'error' ? 'text-err' : 'text-ink-mute'}`}>
+                    {row.fetch === 'ok' ? '成功' : row.fetch === 'error' ? '失敗' : '未確認'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-[10.5px] leading-relaxed text-ink-mute">
+        通信状態・最終観測日時・取得結果は、このブラウザに保存された直近の取得結果です（起動時に自動では通信しません）。「観測データを取得」を実行すると更新されます。
+        {rows.length > shown.length ? ` 一覧は先頭 ${shown.length} 台まで表示しています（全 ${rows.length} 台）。` : ''}
+      </p>
+    </div>
+  );
+}
+
+/* ============================================================================
+ * v1.3.0: ホームの「バックアップ状態」簡易表示（詳細設定は BOX 画面へ）
+ * 未設定・無効・失敗を「成功」と表示しない。成功は保存後の検証まで完了した記録がある場合だけ。
+ * ========================================================================== */
+
+function HomeBackupCard({ onOpen }: { onOpen: () => void }) {
+  const [state, setState] = useState<
+    { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; status: BackupStatusResponse }
+  >({ kind: 'loading' });
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .backupStatus()
+      .then((status) => {
+        if (alive) setState({ kind: 'ready', status });
+      })
+      .catch(() => {
+        if (alive) setState({ kind: 'error' });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  let label = 'バックアップ状態を確認中…';
+  let tone: 'ok' | 'warn' | 'err' | 'mute' = 'mute';
+  let detail = '';
+  let boxLabel = 'Box: 未確認';
+  let boxConnected = false;
+
+  if (state.kind === 'error') {
+    label = 'バックアップ状態を取得できません';
+    detail = 'BOX画面で状態を確認してください。';
+  } else if (state.kind === 'ready') {
+    const s = state.status;
+    boxConnected = s.box.connected;
+    boxLabel = s.configured ? (s.box.connected ? 'Box接続済み' : 'Box未接続') : 'Box未設定';
+    if (!s.configured) {
+      label = 'バックアップ未設定';
+      detail = 'Box連携の環境変数が揃うと利用できます。';
+    } else if (!s.settings.enabled) {
+      label = '自動バックアップ無効';
+      detail = s.lastBackupAt ? `最終バックアップ: ${formatEpochJst(s.lastBackupAt)}（自動実行はオフ）` : 'バックアップ未実行（自動実行はオフ）';
+    } else if (!s.box.connected) {
+      label = 'Box未接続';
+      tone = 'warn';
+      detail = 'BOX画面でBoxに接続してください。';
+    } else if (s.lastRunStatus === 'failed') {
+      label = 'バックアップ失敗';
+      tone = 'err';
+      detail = `${formatEpochJst(s.lastRunAt)}${s.lastRunMessage ? ` — ${s.lastRunMessage}` : ''}`;
+    } else if (s.lastBackupAt) {
+      label = '最終バックアップ成功';
+      tone = 'ok';
+      detail = `${formatEpochJst(s.lastBackupAt)}（保存後の検証まで完了${s.lastRunStatus === 'partial' ? '・一部成功を含む' : ''}）`;
+    } else {
+      label = 'バックアップ未実行';
+      detail = s.lastRunMessage ?? 'まだ実行されていません。';
+    }
+  }
+
+  const toneClass =
+    tone === 'ok'
+      ? 'border-ok/30 bg-ok/[0.07] text-ok'
+      : tone === 'err'
+        ? 'border-err/30 bg-err/[0.06] text-err'
+        : tone === 'warn'
+          ? 'border-warn/40 bg-warn/[0.08] text-warn'
+          : 'border-line bg-paper text-ink-mute';
+
+  return (
+    <section className="card" aria-label="バックアップ状態">
+      <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between md:px-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[13px] font-bold tracking-tight text-ink">バックアップ状態（Box）</h2>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[2px] text-[11px] font-semibold ${
+                boxConnected ? 'border-ok/30 bg-ok/[0.07] text-ok' : 'border-line bg-paper text-ink-mute'
+              }`}
+            >
+              {boxLabel}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[2px] text-[11px] font-semibold ${toneClass}`}>{label}</span>
+          </div>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-ink-mute">{detail || '状態を読み込んでいます。'} 設定と履歴はBOX画面で確認できます。</p>
+        </div>
+        <button type="button" className="btn-secondary min-h-11 w-full shrink-0 px-3.5 text-[12.5px] sm:w-auto" onClick={onOpen}>
+          詳細を見る（BOX）
+        </button>
+      </div>
+    </section>
+  );
 }

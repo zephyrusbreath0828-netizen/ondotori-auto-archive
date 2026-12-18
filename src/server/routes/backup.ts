@@ -66,6 +66,7 @@ const MAX_RUN_DAYS_PER_DEVICE = 62;
 const RATE_GAP_MS = 3200;
 const MAX_STORED_FAILURES = 20;
 const MAX_RECENT_FILES = 120;
+const MAX_RUN_HISTORY = 30;
 const HISTORY_SUFFIX = '_history.csv';
 
 const DEFAULT_INTERVAL_HOURS = 24;
@@ -157,7 +158,42 @@ export interface BackupState {
   totals: { savedRows: number; correctedRows: number; missingRows: number };
   devices: Record<string, DeviceBackupState>;
   recentFiles: RecentFileRef[];
+  /** v1.3.0: バックアップ履歴（実行ごとの結果。最大 MAX_RUN_HISTORY 件） */
+  runs: RunRecord[];
   updatedAt: number;
+}
+
+/** 実行1回の中の、保存・検証した1ファイル分 */
+export interface RunRecordFile {
+  serial: string;
+  date: string;
+  fileName: string;
+  fileId: string;
+  rows: number;
+  verified: boolean;
+  verifyError: string | null;
+  verifiedAt: number | null;
+}
+
+export interface RunRecordDevice {
+  serial: string;
+  name: string;
+  status: 'ok' | 'partial' | 'failed' | 'skipped';
+  daysProcessed: number;
+  rowsAdded: number;
+  rowsCorrected: number;
+  missingRows: number;
+  message: string;
+  files: RunRecordFile[];
+}
+
+export interface RunRecord {
+  at: number;
+  finishedAt: number;
+  trigger: 'cron' | 'manual' | 'retry';
+  status: 'success' | 'partial' | 'failed' | 'skipped';
+  message: string;
+  devices: RunRecordDevice[];
 }
 
 interface DayIndex {
@@ -221,6 +257,8 @@ export interface DeviceRunResult {
   missingRows: number;
   message: string;
   failures: Array<{ from: number; to: number; code: string; message: string }>;
+  /** v1.3.0: この実行で保存・検証した日次ファイル */
+  files: RunRecordFile[];
 }
 
 export interface BackupRunSummary {
@@ -363,6 +401,7 @@ function defaultState(): BackupState {
     totals: { savedRows: 0, correctedRows: 0, missingRows: 0 },
     devices: {},
     recentFiles: [],
+    runs: [],
     updatedAt: Date.now(),
   };
 }
@@ -417,7 +456,7 @@ async function readState(env: BoxEnv, store: TokenStore, key: Buffer): Promise<B
     const parsed = decryptJson<BackupState>(raw, key, AAD_STATE);
     if (!parsed || parsed.version !== 1 || typeof parsed.devices !== 'object' || parsed.devices === null) return defaultState();
     void env;
-    return { ...defaultState(), ...parsed, totals: { ...defaultState().totals, ...(parsed.totals ?? {}) }, devices: parsed.devices };
+    return { ...defaultState(), ...parsed, totals: { ...defaultState().totals, ...(parsed.totals ?? {}) }, devices: parsed.devices, runs: Array.isArray(parsed.runs) ? parsed.runs : [] };
   } catch {
     return defaultState();
   }
@@ -974,6 +1013,7 @@ async function processDevice(
   let corrected = 0;
   let missingDelta = 0;
   const failures: DeviceRunResult['failures'] = [];
+  const files: RunRecordFile[] = [];
   let budgetHit = false;
   let completedToNow = false;
   let lastMessage = '';
@@ -995,6 +1035,16 @@ async function processDevice(
       const fetchedAtJst = jstDateTime(Math.floor(Date.now() / 1000));
       const outcome = await processDay(ctx, folderId, target, date, api, fetchedAtJst, cache);
       if (!outcome.verified) {
+        files.push({
+          serial,
+          date,
+          fileName: outcome.index.fileName,
+          fileId: outcome.index.fileId ?? '',
+          rows: outcome.index.rows,
+          verified: false,
+          verifyError: outcome.message,
+          verifiedAt: null,
+        });
         const f: BackupFailure = {
           from: dayStart,
           to: windowEnd,
@@ -1012,6 +1062,16 @@ async function processDevice(
       daysProcessed += 1;
       creditTotals(state, dev, outcome.added, outcome.corrected, outcome.missingDelta);
       if (outcome.index.fileId) {
+        files.push({
+          serial,
+          date,
+          fileName: outcome.index.fileName,
+          fileId: outcome.index.fileId,
+          rows: outcome.index.rows,
+          verified: true,
+          verifyError: null,
+          verifiedAt: outcome.index.verifiedAt ?? Date.now(),
+        });
         state.recentFiles = [
           ...state.recentFiles.filter((f) => !(f.serial === serial && f.date === date)),
           {
@@ -1099,6 +1159,7 @@ async function processDevice(
       missingRows: dev.missingRows,
       message,
       failures,
+      files,
     },
     needsResume: budgetHit,
   };
@@ -1115,6 +1176,35 @@ interface RunInput {
   budgetMs?: number;
   /** cron の続き（時間予算で中断した実行を再開する） */
   resumed?: boolean;
+}
+
+function appendRunRecord(
+  state: BackupState,
+  trigger: RunRecord['trigger'],
+  status: RunRecord['status'],
+  message: string,
+  startedAt: number,
+  devices: DeviceRunResult[],
+): void {
+  const record: RunRecord = {
+    at: startedAt,
+    finishedAt: Date.now(),
+    trigger,
+    status,
+    message,
+    devices: devices.map((d) => ({
+      serial: d.serial,
+      name: d.name,
+      status: d.status,
+      daysProcessed: d.daysProcessed,
+      rowsAdded: d.rowsAdded,
+      rowsCorrected: d.rowsCorrected,
+      missingRows: d.missingRows,
+      message: d.message,
+      files: d.files ?? [],
+    })),
+  };
+  state.runs = [...(state.runs ?? []), record].slice(-MAX_RUN_HISTORY);
 }
 
 async function runBackup(ctx: BackupContext, folderId: string, input: RunInput): Promise<BackupRunSummary> {
@@ -1158,6 +1248,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
       state.lastRunAt = Date.now();
       state.lastRunStatus = 'skipped';
       state.lastRunMessage = result.message;
+      appendRunRecord(state, input.trigger, 'skipped', result.message, startedAt, []);
       await persistState(ctx, state);
       return result;
     }
@@ -1169,6 +1260,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
       state.lastRunStatus = 'failed';
       state.lastRunMessage = message;
       state.lastError = { code: 'config', message, at: Date.now() };
+      appendRunRecord(state, input.trigger, 'failed', message, startedAt, []);
       await persistState(ctx, state);
       return summarize('failed', message, [], false);
     }
@@ -1179,6 +1271,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
       state.lastRunAt = Date.now();
       state.lastRunStatus = 'skipped';
       state.lastRunMessage = message;
+      appendRunRecord(state, input.trigger, 'skipped', message, startedAt, []);
       await persistState(ctx, state);
       return summarize('skipped', message, [], false);
     }
@@ -1204,6 +1297,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
           missingRows: state.devices[target.serial]?.missingRows ?? 0,
           message: '時間予算のため次回の実行に持ち越しました。',
           failures: [],
+          files: [],
         });
         break;
       }
@@ -1218,6 +1312,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
           missingRows: state.devices[target.serial]?.missingRows ?? 0,
           message: '取得間隔内のため今回はスキップしました。',
           failures: [],
+          files: [],
         });
         continue;
       }
@@ -1259,6 +1354,7 @@ async function runBackup(ctx: BackupContext, folderId: string, input: RunInput):
     state.lastRunStatus = status;
     state.lastRunMessage = message;
     state.lastError = failed.length > 0 ? { code: 'run_failed', message: failed[0].message, at: Date.now() } : null;
+    appendRunRecord(state, input.trigger, status, message, startedAt, results);
     await persistState(ctx, state);
     return summarize(status, message, results, needsResume);
   } finally {
@@ -1432,6 +1528,7 @@ export async function backupStatus(req: VercelRequest, res: VercelResponse): Pro
         };
       }),
       recentFiles: state.recentFiles.slice(-10).reverse(),
+      runs: Array.isArray(state.runs) ? state.runs.slice(-20).reverse() : [],
     });
   } catch (error) {
     fail(res, 500, { kind: 'upstream', message: error instanceof Error ? error.message : '状態を取得できませんでした。' });

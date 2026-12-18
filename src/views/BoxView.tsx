@@ -12,6 +12,7 @@ import type {
   BoxStatusResponse,
   BoxTestStepView,
   BoxTestUploadResponse,
+  BackupRunHistoryView,
 } from '../types';
 
 /**
@@ -79,12 +80,22 @@ export function BoxView() {
   const [folderPath, setFolderPath] = useState<BoxFolderRef[]>([]);
   const [folderBusy, setFolderBusy] = useState(false);
   const [testResult, setTestResult] = useState<BoxTestUploadResponse | null>(null);
+  /** v1.3.0: 選択時・閲覧時に確認できた書き込み権限（未確認は null） */
+  const [folderCanUpload, setFolderCanUpload] = useState<boolean | null>(null);
+  /** v1.3.0: 02 バックアップ先フォルダの「最終保存日時」表示用（日次バックアップ側） */
+  const [backupBrief, setBackupBrief] = useState<{ lastBackupAt: number | null } | null>(null);
 
   const loadStatus = useCallback(async () => {
     try {
       const data = await api.boxStatus();
       setStatus(data);
       setLoadError(null);
+      try {
+        const backup = await api.backupStatus();
+        setBackupBrief({ lastBackupAt: backup.lastBackupAt });
+      } catch {
+        /* バックアップ側の状態は補助表示。取得できなくても Box 連携の表示は続ける */
+      }
     } catch (error) {
       setLoadError(error instanceof ApiClientError ? error.message : 'Box連携の状態を取得できませんでした。');
     } finally {
@@ -229,6 +240,7 @@ export function BoxView() {
     setNotice(null);
     try {
       const res = await api.boxSelectFolder(folderView.folder.id);
+      setFolderCanUpload(res.canUpload ?? null);
       setBrowserOpen(false);
       await loadStatus();
       setNotice({
@@ -303,14 +315,16 @@ export function BoxView() {
   const selectedFolder = connection?.folder ?? null;
   const currentFolder = folderView?.folder ?? null;
   const alreadySelected = Boolean(currentFolder && selectedFolder && currentFolder.id === selectedFolder.id);
+  const testSavedAt = connection?.lastBackup?.at ?? null;
+  const backupSavedAt = backupBrief?.lastBackupAt ?? null;
 
   return (
     <div className="space-y-4 pb-8 md:space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-[20px] font-bold leading-tight tracking-tightest text-ink md:text-[22px]">Box連携</h1>
+          <h1 className="text-[20px] font-bold leading-tight tracking-tightest text-ink md:text-[22px]">BOX</h1>
           <p className="mt-1 max-w-[760px] text-[12px] leading-relaxed text-ink-mute">
-            Box OAuth 2.0 で接続し、バックアップ先フォルダの選択、テストCSVの保存・検証、日次自動バックアップ（Supabase を使わず Box へ直接保存・初期状態は無効）の設定と実行を行います。
+            Box の接続状態、バックアップ先フォルダ、接続テスト（テストCSVの保存・検証）、バックアップ実行（手動・日次自動）、バックアップ履歴をこの画面にまとめています。日次バックアップは Supabase を使わず Box へ直接保存し、初期状態は無効です。
             トークンはサーバー側で暗号化して保存し、この画面には表示しません。
           </p>
         </div>
@@ -378,9 +392,11 @@ export function BoxView() {
           )}
 
           <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+            <Row label="Box接続状態" value={badge.label} />
             <Row label="接続アカウント" value={connection?.account ? `${connection.account.name}（${connection.account.login}）` : '—'} />
             <Row label="最終認証日時" value={formatEpochJst(connection?.lastAuthAt)} />
             <Row label="最終接続確認日時" value={formatEpochJst(connection?.lastCheckedAt)} />
+            <Row label="接続エラー" value={connection?.lastError ? connection.lastError.message : 'なし'} />
             <Row
               label="バックアップ先フォルダ"
               value={selectedFolder ? `${selectedFolder.name}（ID: ${selectedFolder.id}）` : '未選択'}
@@ -392,7 +408,7 @@ export function BoxView() {
             />
           </dl>
           <p className="text-[10.5px] leading-relaxed text-ink-mute">
-            「最終バックアップ」は、現在は接続テストCSVの保存結果を表示しています（日次バックアップは未有効です）。時刻は日本時間です。
+            「最終バックアップ」は接続テストCSVの保存結果です。日次バックアップの状態・履歴は下の「04 バックアップ実行」「05 バックアップ履歴」に表示します。時刻は日本時間です。
           </p>
 
           <div className="grid gap-2 sm:flex sm:flex-wrap">
@@ -485,6 +501,34 @@ export function BoxView() {
           </p>
         </header>
         <div className="space-y-3 px-4 py-4 md:px-5">
+          <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+            <Row label="現在の保存先フォルダ名" value={selectedFolder ? selectedFolder.name : '未選択'} />
+            <Row label="BoxフォルダID" value={selectedFolder ? selectedFolder.id : '—'} />
+            <Row
+              label="書き込み権限"
+              value={
+                folderCanUpload === null
+                  ? '未確認（フォルダを選ぶと確認します）'
+                  : folderCanUpload
+                    ? 'あり（保存できます）'
+                    : 'なし（読み取りのみ）'
+              }
+            />
+            <Row
+              label="最終保存日時"
+              value={
+                testSavedAt || backupSavedAt
+                  ? [
+                      testSavedAt ? `テストCSV: ${formatEpochJst(testSavedAt)}` : null,
+                      backupSavedAt ? `日次バックアップ: ${formatEpochJst(backupSavedAt)}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' ／ ')
+                  : '—（まだ保存していません）'
+              }
+            />
+          </dl>
+
           {!canAct && !browserOpen && (
             <p className="text-[12.5px] text-ink-soft">Boxに接続すると、Box上のフォルダを一覧から選べます。</p>
           )}
@@ -871,11 +915,12 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
   const cron = data?.cron;
 
   return (
+    <>
     <section className="card">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
         <div className="flex items-baseline gap-2">
           <span className="font-mono text-[10px] font-bold text-accent">04</span>
-          <h2 className="text-[13px] font-bold tracking-tight text-ink">自動バックアップ</h2>
+          <h2 className="text-[13px] font-bold tracking-tight text-ink">バックアップ実行（手動・日次自動）</h2>
         </div>
         <span
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
@@ -1122,6 +1167,124 @@ function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; fo
             </p>
           </>
         )}
+      </div>
+    </section>
+    <BackupHistorySection runs={data?.runs ?? []} />
+    </>
+  );
+}
+
+/* ============================================================================
+ * v1.3.0: 05 バックアップ履歴
+ * 実行日時・対象機器・対象期間・保存ファイル名・件数・BoxファイルID・保存結果・検証結果・エラー内容。
+ * 状態は 成功 / 一部成功 / 失敗 / 検証失敗 / 未実行 を区別する（アップロード応答だけでは成功にしない）。
+ * ========================================================================== */
+
+const HISTORY_STATUS_BADGE: Record<string, { label: string; className: string }> = {
+  success: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  ok: { label: '成功', className: 'border-ok/30 bg-ok/[0.07] text-ok' },
+  partial: { label: '一部成功', className: 'border-warn/40 bg-warn/[0.08] text-warn' },
+  failed: { label: '失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+  verify_failed: { label: '検証失敗', className: 'border-err/30 bg-err/[0.06] text-err' },
+  skipped: { label: '未実行', className: 'border-line bg-paper text-ink-mute' },
+};
+
+function historyTriggerLabel(trigger: BackupRunHistoryView['trigger']): string {
+  return trigger === 'cron' ? 'Cron（日次自動）' : trigger === 'manual' ? '手動バックアップ' : '失敗分の再実行';
+}
+
+function BackupHistorySection({ runs }: { runs: BackupRunHistoryView[] }) {
+  return (
+    <section className="card">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-mono text-[10px] font-bold text-accent">05</span>
+          <h2 className="text-[13px] font-bold tracking-tight text-ink">バックアップ履歴</h2>
+        </div>
+        <p className="text-[10.5px] text-ink-mute">新しい順・最大20件（実行 {runs.length} 件）</p>
+      </header>
+      <div className="space-y-3 px-4 py-4 md:px-5">
+        <p className="text-[11.5px] leading-relaxed text-ink-mute">
+          結果は「成功」「一部成功」「失敗」「検証失敗」「未実行」で区別します。アップロード後に再取得して件数・観測期間・チェックサムを照合できた日だけを成功とします。時刻は日本時間です。
+        </p>
+        {runs.length === 0 && (
+          <p className="text-[12px] text-ink-mute">
+            バックアップ履歴はまだありません（自動バックアップを有効にして Cron を待つか、「手動バックアップ実行」を押してください）。
+          </p>
+        )}
+        {runs.map((run) => {
+          const runBadge = HISTORY_STATUS_BADGE[run.status] ?? HISTORY_STATUS_BADGE.skipped;
+          return (
+            <article key={`${run.at}-${run.trigger}`} className="rounded-md border border-line">
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 bg-paper/50 px-3 py-2">
+                <p className="text-[12px] font-semibold text-ink">
+                  {formatEpochJst(run.at)}
+                  <span className="ml-2 font-normal text-ink-mute">{historyTriggerLabel(run.trigger)}</span>
+                </p>
+                <span className={`inline-flex items-center rounded-full border px-2.5 py-[2px] text-[10.5px] font-semibold ${runBadge.className}`}>
+                  {runBadge.label}
+                </span>
+              </header>
+              <div className="space-y-2 px-3 py-2.5">
+                <p className="break-words text-[11.5px] leading-relaxed text-ink-soft">{run.message}</p>
+                {run.devices.length === 0 && <p className="text-[11px] text-ink-mute">対象機器なし（バックアップは実行されませんでした）。</p>}
+                {run.devices.map((d) => {
+                  const verifyFailed = d.files.some((f) => !f.verified);
+                  const devKey = verifyFailed ? 'verify_failed' : d.status;
+                  const devBadge = HISTORY_STATUS_BADGE[devKey] ?? HISTORY_STATUS_BADGE.skipped;
+                  return (
+                    <div key={d.serial} className="rounded border border-line/70 px-2.5 py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[12px] font-semibold text-ink">
+                          {d.name} <span className="font-mono text-[10.5px] font-normal text-ink-mute">{d.serial}</span>
+                        </p>
+                        <span className={`inline-flex items-center rounded-full border px-2 py-[1px] text-[10.5px] font-semibold ${devBadge.className}`}>
+                          {devBadge.label}
+                        </span>
+                      </div>
+                      <p className="mt-1 break-words text-[11px] leading-relaxed text-ink-soft">
+                        対象期間 {d.daysProcessed} 日分（新規 {d.rowsAdded} 件・訂正 {d.rowsCorrected} 件）／ {d.message}
+                      </p>
+                      {d.files.length > 0 && (
+                        <div className="mt-1.5 overflow-x-auto">
+                          <table className="min-w-full text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-line text-[10px] text-ink-mute">
+                                <th className="py-1 pr-3 font-semibold">対象期間（日）</th>
+                                <th className="py-1 pr-3 font-semibold">保存ファイル名</th>
+                                <th className="py-1 pr-3 font-semibold">観測データ件数</th>
+                                <th className="py-1 pr-3 font-semibold">BoxファイルID</th>
+                                <th className="py-1 pr-3 font-semibold">検証結果</th>
+                                <th className="py-1 pr-3 font-semibold">エラー内容</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {d.files.map((f) => (
+                                <tr key={`${f.serial}-${f.date}`} className="border-b border-line/50 align-top">
+                                  <td className="num whitespace-nowrap py-1 pr-3 text-ink">{f.date}</td>
+                                  <td className="break-all py-1 pr-3 font-mono text-[10.5px] text-ink">{f.fileName}</td>
+                                  <td className="num whitespace-nowrap py-1 pr-3 text-ink">{f.rows.toLocaleString('ja-JP')} 件</td>
+                                  <td className="break-all py-1 pr-3 font-mono text-[10px] text-ink-soft">{f.fileId || '—'}</td>
+                                  <td className={`whitespace-nowrap py-1 pr-3 font-semibold ${f.verified ? 'text-ok' : 'text-err'}`}>
+                                    {f.verified ? '一致（成功）' : '不一致（検証失敗）'}
+                                  </td>
+                                  <td className="break-words py-1 pr-3 text-[10.5px] text-err">{f.verifyError ?? '—'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      {d.files.length === 0 && d.status === 'failed' && (
+                        <p className="mt-1 break-words text-[11px] text-err">エラー: {d.message}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </article>
+          );
+        })}
       </div>
     </section>
   );

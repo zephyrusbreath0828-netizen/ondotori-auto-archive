@@ -560,6 +560,39 @@ export interface BackupRecentFileView {
   verifiedAt: number;
 }
 
+export interface BackupRunFileView {
+  serial: string;
+  date: string;
+  fileName: string;
+  fileId: string;
+  rows: number;
+  verified: boolean;
+  verifyError: string | null;
+  verifiedAt: number | null;
+}
+
+export interface BackupRunHistoryDeviceView {
+  serial: string;
+  name: string;
+  status: 'ok' | 'partial' | 'failed' | 'skipped';
+  daysProcessed: number;
+  rowsAdded: number;
+  rowsCorrected: number;
+  missingRows: number;
+  message: string;
+  files: BackupRunFileView[];
+}
+
+/** v1.3.0: バックアップ履歴の1回分（BOX画面「バックアップ履歴」で表示） */
+export interface BackupRunHistoryView {
+  at: number;
+  finishedAt: number;
+  trigger: 'cron' | 'manual' | 'retry';
+  status: 'success' | 'partial' | 'failed' | 'skipped';
+  message: string;
+  devices: BackupRunHistoryDeviceView[];
+}
+
 export interface BackupSettingsView {
   enabled: boolean;
   intervalHours: number;
@@ -589,6 +622,7 @@ export interface BackupStatusResponse {
   totals: { savedRows: number; correctedRows: number; missingRows: number };
   devices: BackupDeviceStateView[];
   recentFiles: BackupRecentFileView[];
+  runs: BackupRunHistoryView[];
 }
 
 export interface BackupSettingsSaveResponse {

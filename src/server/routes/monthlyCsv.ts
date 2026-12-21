@@ -67,6 +67,8 @@ export interface MonthlyCsvRef {
   fileBase: string;
   fileName: string;
   fileId: string;
+  /** v1.6.1: この月次CSVが置かれているバックアップ先フォルダID（保存先変更の検出に使う） */
+  folderId: string;
   sha1: string;
   sha256: string;
   bytes: number;
@@ -291,10 +293,27 @@ async function appendCorrectionHistory(
   knownFileId: string | null,
 ): Promise<{ fileId: string; rows: number }> {
   let fileId = knownFileId;
+  if (cache.files === null) cache.files = await listBoxFiles(ctx.env, ctx.store, folderId);
   if (!fileId) {
-    if (cache.files === null) cache.files = await listBoxFiles(ctx.env, ctx.store, folderId);
     const found = cache.files.find((f) => f.name === fileName) ?? null;
     if (found) fileId = found.id;
+  } else if (!cache.files.some((f) => f.id === fileId)) {
+    // v1.6.1: 記録している履歴ファイルが現在の保存先フォルダに無い（保存先が変わった）。
+    // 旧フォルダの履歴ファイルは変更せず、新しい保存先へ同名ファイルを用意して引き継ぐ。
+    const found = cache.files.find((f) => f.name === fileName) ?? null;
+    if (found) {
+      fileId = found.id;
+    } else {
+      try {
+        const oldHistory = await downloadBoxFile(ctx.env, ctx.store, fileId);
+        const copied = await uploadBoxFile(ctx.env, ctx.store, { folderId, fileName, content: oldHistory.bytes, contentType: 'text/csv' });
+        fileId = copied.id;
+        cache.files.push({ id: copied.id, name: fileName, sha1: copied.sha1, size: oldHistory.bytes.length });
+      } catch (error) {
+        if (error instanceof BoxApiError && error.status === 404) fileId = null;
+        else throw error;
+      }
+    }
   }
   const existingLines: string[][] = [];
   const revisionByKey = new Map<string, number>();
@@ -387,6 +406,29 @@ export async function accumulateDay(
         // 機器名が変わってファイル名が変わった場合も、同じファイル（fileId）を引き継ぐ
         entry = cache.files.find((f) => f.id === ref0.fileId) ?? null;
       }
+      // v1.6.1: バックアップ先フォルダが変わったときの引き継ぎ。記録している月次CSVが現在の保存先フォルダに無く、
+      // 旧フォルダ側で読める状態で残っている場合は、旧ファイルを移動・変更せずに同じ内容を新しい保存先へ複製し、
+      // その複製へ統合を続ける（1機器1か月1CSVを維持し、旧フォルダの月次CSVはそのまま残す）。
+      let carriedOver: { fromFileId: string; fromFolderId: string } | null = null;
+      if (!entry && ref0?.fileId && ref0.rows > 0) {
+        try {
+          const oldBytes = await downloadBoxFile(ctx.env, ctx.store, ref0.fileId);
+          const copied = await uploadBoxFile(ctx.env, ctx.store, { folderId, fileName, content: oldBytes.bytes, contentType: 'text/csv' });
+          entry = { id: copied.id, name: fileName, sha1: copied.sha1, size: oldBytes.bytes.length };
+          if (cache.files) cache.files.push(entry);
+          carriedOver = { fromFileId: ref0.fileId, fromFolderId: ref0.folderId ?? '' };
+        } catch (error) {
+          const status = error instanceof BoxApiError ? error.status : 0;
+          if (status === 409) {
+            cache.files = await listBoxFiles(ctx.env, ctx.store, folderId);
+            entry = cache.files.find((f) => f.name === fileName) ?? null;
+            if (entry) carriedOver = { fromFileId: ref0.fileId, fromFolderId: ref0.folderId ?? '' };
+          } else if (status !== 404) {
+            throw error;
+          }
+          // 404: 旧ファイルを取得できない（削除・権限なし）→ 下の「見つかりません」で要確認とする
+        }
+      }
 
       // 記録では観測データがあるはずなのに Box に見つからない → 新規作成で上書きせず、要確認として止める
       if (!entry && ref0 && ref0.rows > 0 && ref0.fileId) {
@@ -466,6 +508,7 @@ export async function accumulateDay(
           fileBase: target.fileBase,
           fileName,
           fileId: '',
+          folderId: ref0?.folderId ?? '',
           sha1: '',
           sha256: '',
           bytes: 0,
@@ -505,6 +548,7 @@ export async function accumulateDay(
           fileBase: target.fileBase,
           fileName,
           fileId: entry.id,
+          folderId,
           sha1: prevSha1 ?? '',
           sha256: prevSha256 ?? '',
           bytes: prevBytes?.length ?? 0,
@@ -519,7 +563,7 @@ export async function accumulateDay(
           recentCorrections: ref0?.recentCorrections ?? [],
           historyFileId: ref0?.historyFileId ?? null,
           historyRows: ref0?.historyRows ?? 0,
-          version: ref0?.version ?? 1,
+          version: carriedOver ? 1 : ref0?.version ?? 1,
           verified,
           verifyError: verified ? null : '保存済みの月次CSVが保存記録（チェックサム）と一致しません。上書きせず要確認としました。',
           updatedAt: now,
@@ -543,7 +587,11 @@ export async function accumulateDay(
           verified,
           verifiedAt: next.verifiedAt,
           conflict: false,
-          message: verified ? '既存の月次CSVと一致（変化なし・アップロード不要）' : next.verifyError ?? '保存記録と一致しません',
+          message: verified
+            ? carriedOver
+              ? '保存先フォルダが変わったため、旧フォルダの月次CSVを新しい保存先へ同じ内容で複製して引き継ぎました（旧ファイルは変更していません）'
+              : '既存の月次CSVと一致（変化なし・アップロード不要）'
+            : next.verifyError ?? '保存記録と一致しません',
         };
       }
 
@@ -645,6 +693,7 @@ export async function accumulateDay(
             fileBase: target.fileBase,
             fileName,
             fileId: '',
+            folderId: '',
             sha1: '',
             sha256: '',
             bytes: 0,
@@ -669,6 +718,7 @@ export async function accumulateDay(
             prevRows: null,
           }),
           fileId: uploaded.id,
+          folderId,
           sha1: rolledBack === false ? uploaded.sha1 : rolledBack ? prevSha1 ?? ref0?.sha1 ?? '' : uploaded.sha1,
           sha256: rolledBack === false ? localSha : rolledBack ? prevSha256 ?? ref0?.sha256 ?? '' : localSha,
           bytes: rolledBack ? prevBytes?.length ?? ref0?.bytes ?? localBytes.length : localBytes.length,
@@ -708,6 +758,7 @@ export async function accumulateDay(
         fileBase: target.fileBase,
         fileName,
         fileId: uploaded.id,
+        folderId,
         sha1: uploaded.sha1 || sha1Hex(localBytes),
         sha256: localSha,
         bytes: localBytes.length,
@@ -725,7 +776,7 @@ export async function accumulateDay(
         ].slice(0, MAX_RECENT_CORRECTIONS),
         historyFileId,
         historyRows,
-        version: (ref0?.version ?? 0) + 1,
+        version: carriedOver ? 1 : (ref0?.version ?? 0) + 1,
         verified: true,
         verifyError: null,
         updatedAt: now,
@@ -751,7 +802,7 @@ export async function accumulateDay(
         uploaded: true,
         verified: true,
         verifiedAt: now,
-        message: `${created ? '月次CSVを新規保存' : '月次CSVに統合して新バージョンを保存'} → 再取得して一致（${rows.length}件・${firstAt ?? '-'}〜${lastAt ?? '-'}／新規${added}件・訂正${corrected}件）`,
+        message: `${carriedOver ? '保存先フォルダが変わったため旧フォルダの月次CSVを新しい保存先へ複製して引き継ぎ、' : ''}${created ? '月次CSVを新規保存' : '月次CSVに統合して新バージョンを保存'} → 再取得して一致（${rows.length}件・${firstAt ?? '-'}〜${lastAt ?? '-'}／新規${added}件・訂正${corrected}件）`,
       };
     },
     { ttlMs: 120_000, waitMs: 10_000 },
@@ -868,6 +919,7 @@ export async function adoptMonthlyRef(ctx: BackupContext, ident: DeviceIdentity,
       fileBase: ident.base,
       fileName: ref.fileName,
       fileId: ref.fileId,
+      folderId: prev?.folderId ?? '',
       sha1: ref.sha1,
       sha256: ref.sha256,
       bytes: ref.bytes,

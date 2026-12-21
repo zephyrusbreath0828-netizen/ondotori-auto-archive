@@ -441,7 +441,14 @@ export async function boxSelectFolder(req: VercelRequest, res: VercelResponse): 
   try {
     const { env, store } = ctx;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const folderId = typeof body.folderId === 'string' ? body.folderId : '';
+    // v1.6.1: 保存するのは「リクエストで指定されたフォルダID」だけ（画面で現在選択しているフォルダ）。
+    // 以前に設定されていたフォルダIDは使わない。
+    const folderId =
+      typeof body.folderId === 'string'
+        ? body.folderId.trim()
+        : typeof body.folderId === 'number' && Number.isSafeInteger(body.folderId)
+          ? String(body.folderId)
+          : '';
     if (!/^\d{1,20}$/.test(folderId)) {
       fail(res, 400, { kind: 'validation', message: '保存先フォルダの指定が正しくありません。' });
       return;
@@ -454,6 +461,7 @@ export async function boxSelectFolder(req: VercelRequest, res: VercelResponse): 
       });
       return;
     }
+    const before = (await readConnection(env, store)).record?.folder ?? null;
     const record = await updateConnection(env, store, (r) => {
       r.folder = { id: info.id, name: info.name };
     });
@@ -461,7 +469,19 @@ export async function boxSelectFolder(req: VercelRequest, res: VercelResponse): 
       fail(res, 409, { kind: 'auth', message: 'Boxに接続されていません。「Boxに接続」から接続してください。' });
       return;
     }
-    ok(res, { folder: record.folder, canUpload: info.canUpload });
+    // v1.6.1: 書き込み後に Upstash から読み直し、指定したフォルダIDが実際に保存されたことを確認する。
+    // 確認できない場合は成功を返さない。
+    const persistedRecord = (await readConnection(env, store)).record;
+    const persisted = persistedRecord?.folder ?? null;
+    if (!persistedRecord || !persisted || persisted.id !== info.id) {
+      fail(res, 500, {
+        kind: 'upstream',
+        message: '保存先フォルダを保存できませんでした（保存後の設定を確認できませんでした）。以前の設定を維持しています。',
+        hint: before ? `現在の保存先: ${before.name}（ID: ${before.id}）` : undefined,
+      });
+      return;
+    }
+    ok(res, { folder: persisted, canUpload: info.canUpload, previousFolder: before, persisted: true });
   } catch (error) {
     handleBoxError(res, error);
   }

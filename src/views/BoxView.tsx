@@ -245,21 +245,50 @@ export function BoxView({
   };
 
   const handleSelectFolder = async (): Promise<void> => {
-    if (!folderView) return;
+    // v1.6.1: 送信するのは「現在閲覧中（選択中）のフォルダID」のみ。以前設定されていたフォルダIDは使わない。
+    const target = folderView?.folder ?? null;
+    if (!target) return;
     setBusy('select');
     setActionError(null);
     setNotice(null);
     try {
-      const res = await api.boxSelectFolder(folderView.folder.id);
+      const res = await api.boxSelectFolder(target.id);
+      if (!res.folder || res.folder.id !== target.id || res.persisted === false) {
+        throw new ApiClientError(
+          'upstream',
+          `保存先の変更を確認できませんでした（送信したフォルダID: ${target.id}）。Boxの設定は変更していません。`,
+        );
+      }
       setFolderCanUpload(res.canUpload ?? null);
+      // 保存した設定をサーバーから再取得し、変更後のフォルダIDと一致することを確認してから成功を表示する
+      let latest: BoxStatusResponse | null = null;
+      try {
+        latest = await api.boxStatus();
+      } catch {
+        latest = null;
+      }
+      if (latest) {
+        setStatus(latest);
+        onStatus?.(latest);
+      }
+      const saved = latest?.connection.folder ?? null;
+      if (!saved || saved.id !== target.id) {
+        await loadStatus();
+        setActionError(
+          `保存した保存先を設定から再取得できませんでした（再取得した保存先: ${
+            saved ? `${saved.name}（ID: ${saved.id}）` : '取得できません'
+          }）。画面を再読み込みして、現在の保存先を確認してください。`,
+        );
+        return;
+      }
       setBrowserOpen(false);
-      await loadStatus();
       setNotice({
         tone: 'success',
-        text: `バックアップ先フォルダを「${res.folder?.name ?? folderView.folder.name}」（ID: ${res.folder?.id ?? folderView.folder.id}）に設定しました。`,
+        text: `バックアップ先を「${saved.name}」（ID: ${saved.id}）に変更しました。設定を再取得し、変更後のフォルダIDと一致することを確認しました。`,
       });
     } catch (error) {
       handleError(error);
+      await loadStatus();
     } finally {
       setBusy(null);
     }
@@ -340,7 +369,7 @@ export function BoxView({
             トークンはサーバー側で暗号化して保存し、この画面には表示しません。
           </p>
         </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.6.0</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.6.1</span>
         </div>
       )}
 
@@ -568,6 +597,36 @@ export function BoxView({
                 )}
               </nav>
 
+              <dl
+                className="grid gap-x-6 gap-y-2 rounded-md border border-line bg-paper/40 px-3 py-2.5 text-[11.5px] sm:grid-cols-2"
+                aria-label="保存先の選択状況"
+              >
+                <div className="min-w-0">
+                  <dt className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">現在設定されている保存先</dt>
+                  <dd className="mt-0.5 break-words font-semibold text-ink">
+                    {selectedFolder ? `${selectedFolder.name}（ID: ${selectedFolder.id}）` : '未設定'}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">現在選択しているフォルダ</dt>
+                  <dd className="mt-0.5 break-words font-semibold text-accent">{currentFolder ? currentFolder.name : '—'}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">選択フォルダのID</dt>
+                  <dd className="mt-0.5 break-words font-mono text-ink">{currentFolder?.id ?? '—'}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">書き込み権限</dt>
+                  <dd className="mt-0.5 break-words font-semibold text-ink">
+                    {currentFolder?.canUpload === false
+                      ? 'なし（読み取りのみ・保存先にできません）'
+                      : currentFolder?.canUpload === true
+                        ? 'あり（保存できます）'
+                        : '未確認（Boxから権限情報が返りませんでした）'}
+                  </dd>
+                </div>
+              </dl>
+
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -638,10 +697,14 @@ export function BoxView({
                     <button
                       type="button"
                       className="btn-primary min-h-11 w-full px-3.5 text-[12.5px] sm:w-auto"
-                      disabled={folderBusy || busy !== null || currentFolder?.canUpload === false || alreadySelected}
+                      disabled={folderBusy || busy !== null || !currentFolder || currentFolder.canUpload === false || alreadySelected}
                       onClick={() => void handleSelectFolder()}
                     >
-                      {alreadySelected ? 'このフォルダが現在の保存先です' : 'このフォルダをバックアップ先にする'}
+                      {busy === 'select'
+                        ? '保存し、設定を再取得して確認しています…'
+                        : alreadySelected
+                          ? `このフォルダが現在の保存先です：${currentFolder?.name ?? ''}`
+                          : `このフォルダを保存先に設定：${currentFolder?.name ?? ''}`}
                     </button>
                     <button
                       type="button"

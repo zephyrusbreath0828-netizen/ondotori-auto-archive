@@ -494,6 +494,10 @@ export interface BoxFoldersResponse {
 export interface BoxSelectFolderResponse {
   folder: BoxFolderRef | null;
   canUpload: boolean | null;
+  /** v1.6.1: 保存後に読み直して確認できたフォルダ（true のときだけ保存成功） */
+  persisted?: boolean;
+  /** v1.6.1: 変更前の保存先 */
+  previousFolder?: BoxFolderRef | null;
 }
 
 export interface BoxTestUploadResponse {

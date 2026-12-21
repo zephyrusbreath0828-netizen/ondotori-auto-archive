@@ -88,6 +88,7 @@ import type {
   SessionInfo,
   TestResult,
   DataFilesResponse,
+  DataLegacyCheckResponse,
   DataPreviewResponse,
   MonthlyBackupJobView,
   MonthlyBackupStatusResponse,
@@ -228,6 +229,8 @@ export const api = {
   dataFiles: () => request<DataFilesResponse>('/api/data/files'),
   dataPreview: (kind: 'daily' | 'monthly', fileId: string) =>
     request<DataPreviewResponse>(`/api/data/preview?kind=${kind}&fileId=${encodeURIComponent(fileId)}`),
+  dataLegacyCheck: (input: { serial: string; yyyymm: string }) =>
+    request<DataLegacyCheckResponse>('/api/data/legacy-check', { method: 'POST', body: JSON.stringify(input) }),
   dataFileUrl: (kind: 'daily' | 'monthly', fileId: string) =>
     `/api/data/file?kind=${kind}&fileId=${encodeURIComponent(fileId)}`,
 };

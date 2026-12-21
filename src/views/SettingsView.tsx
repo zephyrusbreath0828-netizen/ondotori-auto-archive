@@ -47,6 +47,23 @@ export function SettingsView({
         </p>
       </div>
 
+      {/* CSVの保存方式（v1.6.0） */}
+      <section className="card" aria-labelledby="settings-csv-mode">
+        <header className="border-b border-line px-4 py-3 md:px-5">
+          <h2 id="settings-csv-mode" className="text-[15px] font-bold text-ink">CSVの保存方式（月次CSVへの継続保存）</h2>
+          <p className="text-[11.5px] text-ink-mute">v1.6.0 から、Boxには機器別・月別の月次CSVだけを保存します。</p>
+        </header>
+        <ul className="space-y-1.5 px-4 py-3 text-[12px] leading-relaxed text-ink-soft md:px-5">
+          <li>・1機器・1か月につき1つのCSV（<span className="font-mono">グループ名_機器名_yyyymm.csv</span>）を長期保存用の原本として Box に置きます。日次CSVは新しく作りません。</li>
+          <li>・日次自動回収（毎日）とホームの「月次バックアップ」は、取得した観測データをその月の月次CSVへ統合し、既存ファイルの新しいバージョンとして保存します。</li>
+          <li>・保存後に再取得して件数・観測期間・チェックサムを検証し、一致したときだけ「保存・確認済み」とします。検証に失敗した場合は旧版（更新前の内容）へ戻します。</li>
+          <li>・更新前の内容は Box のバージョン履歴に残ります。観測データは削除して作り直さず、取得値が空でも既存の値を消しません（欠測は0として扱いません）。</li>
+          <li>・値が訂正された場合は、その月の変更履歴（<span className="font-mono">グループ名_機器名_yyyymm_history.csv</span>）に変更前後を追記します。</li>
+          <li>・以前の方式で保存した日次CSVは自動削除しません。保存データ画面の「旧日次CSV」から月次CSVと内容を照合できます。</li>
+          <li>・解析用Excelは月次CSVから生成し、1機器・1年につき1ファイル（<span className="font-mono">グループ名_機器名_yyyy.xlsx</span>）です。月次CSVは変更しません。</li>
+        </ul>
+      </section>
+
       {/* Box設定 */}
       <section className="space-y-3" aria-labelledby="settings-box">
         <div>

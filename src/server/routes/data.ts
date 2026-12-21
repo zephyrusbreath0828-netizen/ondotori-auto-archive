@@ -1,17 +1,20 @@
 /**
- * v1.5.0: 「保存データ」画面（バックアップCSVタブ）用の読み取り専用ルート
+ * v1.6.0: 「保存データ」画面（バックアップCSVタブ）用の読み取り専用ルート
  *
- * バックアップ状態（Upstash）に記録された日次原本CSV・月次CSVの一覧、ダウンロード、内容確認（先頭20行）だけを提供する。
- * 原本CSVを変更・削除する操作は用意しない（読み取りのみ）。
+ * 保存方式は「1機器・1か月につき1つの月次CSV（グループ名_機器名_yyyymm.csv）へ毎日統合」。
+ * このルートは 月次CSVの一覧・ダウンロード・内容確認（先頭20行）と、
+ * 旧方式で保存された日次CSV（Boxに残っているもの）との内容照合だけを提供する。
+ * 原本CSVを変更・削除する操作は用意しない（読み取りのみ。旧日次CSVも自動削除しない）。
  */
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { fail, ok } from '../lib/http.js';
+import { fail, normaliseSerial, ok } from '../lib/http.js';
 import { requireSession } from '../lib/auth.js';
 import { readCredentials } from '../lib/webstorage.js';
 import { BoxApiError, downloadBoxFile } from '../lib/box/client.js';
 import { readConnection } from '../lib/box/oauth.js';
 import { loadIdentities, readAnalysisState, type MonthlyRef } from './analysis.js';
-import { parseCsv, readSettings, readState, readyContext, type BackupContext } from './backup.js';
+import { parseCsv, readSettings, readState, readyContext, readyFolder, type BackupContext } from './backup.js';
+import { compareLegacyDaily, readMonthlyCsvState, type MonthlyCsvRef } from './monthlyCsv.js';
 
 interface Label {
   name: string;
@@ -37,12 +40,13 @@ async function locate(
     }
     return null;
   }
+  // 旧方式の日次CSV（保存記録に残っているもの）だけを対象にする
   const state = await readState(ctx.env, ctx.store, ctx.key);
   const hit = state.recentFiles.find((f) => f.fileId === fileId);
   return hit ? { fileName: hit.fileName, serial: hit.serial, date: hit.date } : null;
 }
 
-/** GET /api/data/files — 保存済みの日次原本CSV・月次CSVの一覧（状態に記録があるものだけ） */
+/** GET /api/data/files — 保存済みの月次CSVの一覧と、旧日次CSV（保持中）の概要 */
 export async function dataFiles(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!requireSession(req, res)) return;
   const ctx = readyContext(res);
@@ -51,6 +55,7 @@ export async function dataFiles(req: VercelRequest, res: VercelResponse): Promis
     const { settings } = await readSettings(ctx.env, ctx.store, ctx.key);
     const state = await readState(ctx.env, ctx.store, ctx.key);
     const analysis = await readAnalysisState(ctx);
+    const mcsv = await readMonthlyCsvState(ctx);
     let connected = false;
     let folder: { id: string; name: string } | null = null;
     try {
@@ -83,26 +88,11 @@ export async function dataFiles(req: VercelRequest, res: VercelResponse): Promis
     }
     const labelOf = (serial: string): Label => names.get(serial) ?? { name: serial, groupName: '' };
 
-    const daily = [...state.recentFiles]
-      .sort((a, b) => b.date.localeCompare(a.date) || a.serial.localeCompare(b.serial))
-      .map((f) => ({
-        serial: f.serial,
-        ...labelOf(f.serial),
-        date: f.date,
-        fileName: f.fileName,
-        fileId: f.fileId,
-        rows: f.rows,
-        bytes: f.bytes,
-        verified: Boolean(f.verifiedAt),
-        verifiedAt: f.verifiedAt,
-        firstAt: f.firstAt,
-        lastAt: f.lastAt,
-      }));
-
     const monthly: Array<Record<string, unknown>> = [];
     for (const [serial, byMonth] of Object.entries(analysis.monthly ?? {})) {
       for (const ref of Object.values(byMonth ?? {}) as MonthlyRef[]) {
-        if (!ref) continue;
+        if (!ref || !ref.fileId) continue;
+        const live: MonthlyCsvRef | null = mcsv.months[serial]?.[ref.yyyymm] ?? null;
         monthly.push({
           serial,
           ...labelOf(serial),
@@ -116,30 +106,83 @@ export async function dataFiles(req: VercelRequest, res: VercelResponse): Promis
           generatedAt: ref.generatedAt,
           daysCovered: ref.daysCovered,
           missingDays: Array.isArray(ref.missingDays) ? ref.missingDays.length : 0,
+          missingDayList: Array.isArray(ref.missingDays) ? ref.missingDays.slice(0, 5) : [],
           missingRows: ref.missingRows,
           verifyError: ref.verifyError,
+          version: live?.version ?? ref.version,
+          corrections: live?.corrections ?? 0,
+          historyRows: live?.historyRows ?? 0,
+          updatedAt: live?.updatedAt ?? ref.generatedAt,
+          schedule: '月次CSVへ継続統合（日次CSVは作りません）',
         });
       }
     }
-    monthly.sort((a, b) => String(b.yyyymm).localeCompare(String(a.yyyymm)));
+    monthly.sort((a, b) => String(b.yyyymm).localeCompare(String(a.yyyymm)) || String(a.serial).localeCompare(String(b.serial)));
+
+    // 旧方式の日次CSV（Boxに残っているもの）。削除はしないので、件数だけを月ごとにまとめて返す
+    const legacyMap = new Map<string, { serial: string; name: string; groupName: string; yyyymm: string; files: number; rows: number }>();
+    for (const f of state.recentFiles) {
+      const yyyymm = `${f.date.slice(0, 4)}${f.date.slice(5, 7)}`;
+      const key = `${f.serial}|${yyyymm}`;
+      const cur = legacyMap.get(key) ?? { serial: f.serial, ...labelOf(f.serial), yyyymm, files: 0, rows: 0 };
+      cur.files += 1;
+      cur.rows += f.rows;
+      legacyMap.set(key, cur);
+    }
+    const legacyMonths = [...legacyMap.values()].sort((a, b) => b.yyyymm.localeCompare(a.yyyymm) || a.serial.localeCompare(b.serial));
 
     ok(res, {
       box: { connected, folder },
       devices: [...names.entries()].map(([serial, l]) => ({ serial, ...l })),
-      daily,
       monthly,
+      legacyDaily: {
+        count: legacyMonths.reduce((sum, m) => sum + m.files, 0),
+        rows: legacyMonths.reduce((sum, m) => sum + m.rows, 0),
+        months: legacyMonths,
+        note: '旧方式の日次CSVは自動削除しません。月次CSVと照合して内容が月次CSVに含まれていることを確認してから、必要に応じてBoxで削除してください。',
+      },
     });
   } catch (error) {
     fail(res, 500, { kind: 'upstream', message: error instanceof Error ? error.message : '保存データの一覧を取得できませんでした。' });
   }
 }
 
-/** GET /api/data/file?kind=daily|monthly&fileId=… — 保存済みCSVのダウンロード（読み取りのみ） */
+/** POST /api/data/legacy-check — 旧日次CSV（Boxに残っているもの）と月次CSVの内容照合（読み取りのみ・削除しない） */
+export async function dataLegacyCheck(req: VercelRequest, res: VercelResponse): Promise<void> {
+  if (!requireSession(req, res)) return;
+  const ctx = readyContext(res);
+  if (!ctx) return;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const serialResult = normaliseSerial(body.serial);
+  if (!serialResult.ok) {
+    fail(res, 400, { kind: 'validation', message: serialResult.message });
+    return;
+  }
+  const yyyymm = String(body.yyyymm ?? '').trim();
+  if (!/^\d{6}$/.test(yyyymm) || Number(yyyymm.slice(4, 6)) < 1 || Number(yyyymm.slice(4, 6)) > 12) {
+    fail(res, 400, { kind: 'validation', message: '対象年月は yyyymm（例: 202611）で指定してください。' });
+    return;
+  }
+  const folder = await readyFolder(res, ctx);
+  if (!folder) return;
+  try {
+    const result = await compareLegacyDaily(ctx, folder.id, serialResult.serial, yyyymm, { files: null });
+    ok(res, result);
+  } catch (error) {
+    if (error instanceof BoxApiError && error.status === 404) {
+      fail(res, 404, { kind: 'validation', message: '月次CSVまたは照合対象のファイルがBox上に見つかりませんでした。' });
+      return;
+    }
+    fail(res, 500, { kind: 'upstream', message: error instanceof Error ? error.message : '旧日次CSVとの照合ができませんでした。' });
+  }
+}
+
+/** GET /api/data/file?kind=monthly|daily&fileId=… — 保存済みCSVのダウンロード（読み取りのみ） */
 export async function dataFileDownload(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!requireSession(req, res)) return;
   const ctx = readyContext(res);
   if (!ctx) return;
-  const kind = req.query.kind === 'monthly' ? 'monthly' : 'daily';
+  const kind = req.query.kind === 'daily' ? 'daily' : 'monthly';
   const fileId = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
   try {
     const found = await locate(ctx, kind, fileId);
@@ -164,12 +207,12 @@ export async function dataFileDownload(req: VercelRequest, res: VercelResponse):
   }
 }
 
-/** GET /api/data/preview?kind=daily|monthly&fileId=… — 保存済みCSVの内容確認（先頭20行だけ） */
+/** GET /api/data/preview?kind=monthly|daily&fileId=… — 保存済みCSVの内容確認（先頭20行だけ） */
 export async function dataPreview(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!requireSession(req, res)) return;
   const ctx = readyContext(res);
   if (!ctx) return;
-  const kind = req.query.kind === 'monthly' ? 'monthly' : 'daily';
+  const kind = req.query.kind === 'daily' ? 'daily' : 'monthly';
   const fileId = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
   try {
     const found = await locate(ctx, kind, fileId);

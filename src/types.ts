@@ -838,6 +838,9 @@ export interface MonthlyBackupDeviceView {
   startDate: string;
   endDate: string;
   nextDate: string | null;
+  /** v1.6.0: この実行で月次CSVへ取り込む日（未取得の日。今月は今日を含む） */
+  dates?: string[];
+  dayCursor?: number;
   daysTotal: number;
   daysDone: number;
   daysFailed: number;
@@ -921,15 +924,50 @@ export interface DataMonthlyFileView {
   generatedAt: number;
   daysCovered: number;
   missingDays: number;
+  missingDayList?: string[];
   missingRows: number;
   verifyError: string | null;
+  /** v1.6.0: 月次CSVへ継続統合した回数・訂正件数・訂正履歴の行数 */
+  version?: number;
+  corrections?: number;
+  historyRows?: number;
+  updatedAt?: number;
+  schedule?: string;
+}
+
+export interface LegacyDailyMonthView {
+  serial: string;
+  name: string;
+  groupName: string;
+  yyyymm: string;
+  files: number;
+  rows: number;
 }
 
 export interface DataFilesResponse {
   box: { connected: boolean; folder: BoxFolderRef | null };
   devices: Array<{ serial: string; name: string; groupName: string }>;
-  daily: DataDailyFileView[];
   monthly: DataMonthlyFileView[];
+  /** v1.6.0: 旧方式で保存済みの日次CSV（自動削除しない）。件数の概要だけを返す */
+  legacyDaily: { count: number; rows: number; months: LegacyDailyMonthView[]; note: string };
+}
+
+export interface DataLegacyCheckResponse {
+  serial: string;
+  yyyymm: string;
+  clean: boolean;
+  legacy: {
+    files: Array<{ fileName: string; fileId: string; date: string; rows: number; matched: number; valueDiff: number; onlyInLegacy: number }>;
+    rows: number;
+    truncated: boolean;
+  };
+  monthly: { fileName: string; fileId: string; rows: number };
+  matched: number;
+  onlyInLegacy: number;
+  valueDiff: number;
+  onlyInMonthly: number;
+  samples: Array<{ observedAt: string; channel: string; kind: 'only_legacy' | 'value_diff'; legacyValue: string; monthlyValue: string }>;
+  message: string;
 }
 
 export interface DataPreviewResponse {

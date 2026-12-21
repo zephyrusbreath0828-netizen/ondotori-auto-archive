@@ -183,6 +183,7 @@ npm run build             # 型チェック + 本番ビルド（dist/）
 | v1.1.2〜v1.1.5 | 取得処理・画面の修正（安定性・モバイル表示） |
 | v1.2.0 | Box OAuth 2.0 連携（PKCE・AES-256-GCM・Upstash Redis・フォルダ選択・テストCSV検証）／単一関数構成（api/index.ts） |
 | v1.5.0 | ホーム画面を「月次バックアップ」に再設計（3ステップ・実行結果・自動回収の状態・過去の実行履歴）／ヘッダーを ホーム・機器管理・保存データ・設定 に整理／保存データ画面（バックアップCSV・Excel解析）／設定画面（Box設定・自動回収設定・詳細設定） |
+| v1.6.0 | 保存方式を変更: Boxには機器別・月別の月次CSV（`グループ名_機器名_yyyymm.csv`）だけを保存し、日次自動回収・月次バックアップのたびに月次CSVへ統合（新バージョン保存→再取得検証→失敗時は旧版へ復帰）。日次CSVは新規作成しない。保存データ画面は月次CSV優先＋旧日次CSVとの照合、設定画面に保存方式の説明を追加 |
 | v1.4.0 | 原本CSVの長期保全（`グループ名_機器名_yyyymmdd.csv`）・月次CSV生成・解析用Excel（先頭「解析用」シートの日別最高/最低/平均＋年月別シート）・Boxへの保存/更新/検証・BOX画面「解析用Excel」 |
 | v1.3.0 | UI再構成（ホームを観測データ中心に／ヘッダーメニューに BOX を追加／Box接続・バックアップ管理を BOX 画面へ集約）＋ Supabase を使わない日次自動バックアップ（Box へ直接保存・重複排除・訂正履歴・取得漏れ補完・保存後検証・Vercel Cron・バックアップ履歴） |
 
@@ -213,3 +214,16 @@ npm run build             # 型チェック + 本番ビルド（dist/）
 | GET | `/api/data/preview` | 保存済みCSVの内容確認（先頭20行） |
 
 処理は既存の `processDay`（取得・照合・重複検出・不足補完・原本CSVの保存・再取得照合）と `buildMonthly`（月次CSVの生成・保存・再取得照合）をそのまま呼び出しており、同じ処理を二重実装していない。
+
+
+## v1.6.0 で変わったこと（月次CSVへの継続統合方式）
+
+- Boxへ保存するのは **1機器・1か月につき1つの月次CSV**（`グループ名_機器名_yyyymm.csv`）だけになりました。日次CSV（`_yyyymmdd.csv`）は新しく作りません。
+- 日次自動回収（Cron `/api/cron/backup`・手動 `/api/backup/run`）とホームの月次バックアップ（`/api/monthly-backup/run`）は、1日分を取得するたびに `src/server/routes/monthlyCsv.ts` の `accumulateDay` で月次CSVへ統合します。
+  1. 対象月の月次CSVを Box から取得（無ければ新規作成） 2. 新しい観測データと `(観測日時, チャンネル名)` で突き合わせ 3. 重複除去・値の訂正（訂正は `_history.csv` に追記）4. 観測日時順に並べ替え 5. 更新前の SHA-1 を `If-Match` に付けて新バージョンとして保存（412 なら上書きせず要確認）6. 再取得して件数・観測期間・チェックサム・バイト数を検証 7. 検証失敗時は更新前の内容を新バージョンとして再保存し旧版へ復帰。
+- 同時実行防止: 機器×月のロック（`ondotori:backup:lock:mcv:<serial>:<yyyymm>`）＋ Box の `If-Match`（楽観的ロック）＋既存の実行ロック（`ondotori:backup:lock:run` / `ondotori:backup:lock:monthly`）。
+- 状態: `ondotori:backup:monthlycsv:v1`（AES-256-GCM・AAD `ondotori-backup-monthlycsv-v1`）。保存データ画面・解析用Excelが読む `ondotori:analysis:state:v1` の月次CSV記録も同時に更新します。
+- 月次バックアップの再実行は、月次CSVに観測データが無い日（＋今月は今日）だけを取り込みます（`planMissingDates`）。既存データは重複しません。
+- 解析用Excel（`/api/analysis/excel`）は月次CSVから生成します（変更なし）。`POST /api/analysis/monthly` は月次CSVが既にあれば**再取得して保存記録と照合**（作り直さない）、無ければ旧方式の日次CSVから作る移行経路になります。
+- 旧日次CSVは自動削除しません。`GET /api/data/files` は `legacyDaily`（件数の概要）を返し、`POST /api/data/legacy-check` で旧日次CSVと月次CSVの内容を照合できます（読み取りのみ）。
+- 追加の環境変数はありません。

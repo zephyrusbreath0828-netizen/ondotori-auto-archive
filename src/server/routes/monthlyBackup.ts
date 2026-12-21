@@ -18,29 +18,25 @@ import { readCredentials } from '../lib/webstorage.js';
 import { decryptJson, encryptJson } from '../lib/box/config.js';
 import { readConnection } from '../lib/box/oauth.js';
 import { StoreError, type TokenStore } from '../lib/box/store.js';
-import {
-  buildMonthly,
-  loadIdentities,
-  readAnalysisState,
-  recordMonthlyResult,
-  type AnalysisContext,
-  type DeviceIdentity,
-  type FolderFileCache,
-} from './analysis.js';
+import { loadIdentities, type DeviceIdentity, type FolderFileCache } from './analysis.js';
 import {
   errorInfo,
   fetchDay,
   jstDateOf,
   jstDateTime,
   jstDayStartSec,
-  processDay,
   readyContext,
-  recordRecentDailyFile,
   readyFolder,
   resolveStore,
   type BackupContext,
-  type BackupTargetDevice,
 } from './backup.js';
+import {
+  accumulateDay,
+  planMissingDates,
+  readMonthlyCsvState,
+  verifyMonthlyCsv,
+  type MonthlyCsvState,
+} from './monthlyCsv.js';
 
 /* ================================ 定数 ================================ */
 
@@ -67,6 +63,10 @@ export interface MonthlyDeviceView {
   startDate: string;
   endDate: string;
   nextDate: string | null;
+  /** この実行で取り込む日（月次CSVにまだ観測データが無い日。今月は今日を含む） */
+  dates: string[];
+  /** dates のうち処理済みの件数 */
+  dayCursor: number;
   daysTotal: number;
   daysDone: number;
   daysFailed: number;
@@ -132,15 +132,6 @@ function monthlyBudgetMs(): number {
   return DEFAULT_BUDGET_MS;
 }
 
-function nextDateStr(date: string): string {
-  const t = Date.parse(`${date}T00:00:00Z`);
-  return new Date(t + DAY_SEC * 1000).toISOString().slice(0, 10);
-}
-
-function daysInMonth(year: number, month: number): number {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
-}
-
 function newJobId(): string {
   return `mb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -176,6 +167,11 @@ async function writeJobStore(ctx: BackupContext, store: MonthlyJobStore): Promis
 async function persist(ctx: BackupContext, store: MonthlyJobStore, job: MonthlyJobView): Promise<void> {
   job.updatedAt = Date.now();
   await writeJobStore(ctx, store);
+}
+
+/** 月次CSVに観測データがあるか（取得を伴わない再実行で「データ取得成功」と表示するための判定） */
+function veriyHasCoverage(dev: MonthlyDeviceView): boolean {
+  return Boolean(dev.monthly && dev.monthly.rows > 0);
 }
 
 /** 実行中なのに更新が止まったジョブ（時間切れ・中断）を「要確認」に落とす */
@@ -218,30 +214,29 @@ async function createJob(
   month: number,
   folder: { id: string; name: string },
 ): Promise<MonthlyJobView> {
-  const actx: AnalysisContext = ctx;
-  const identities = await loadIdentities(actx, creds);
+  const identities = await loadIdentities(ctx, creds);
   const today = jstDateOf(Math.floor(Date.now() / 1000));
   const yyyymm = `${year}${pad2(month)}`;
   const startDate = `${year}-${pad2(month)}-01`;
-  const monthLast = `${year}-${pad2(month)}-${pad2(daysInMonth(year, month))}`;
-  const endDate = monthLast < today ? monthLast : today;
-  const daysTotal =
-    endDate >= startDate
-      ? Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / (DAY_SEC * 1000)) + 1
-      : 0;
+  const endDate = `${year}-${pad2(month)}-${pad2(new Date(Date.UTC(year, month, 0)).getUTCDate())}`;
+  // v1.6.0: 月次CSVへ継続統合する方式。既に月次CSVにある日は取り込まず、不足している日だけを対象にする
+  const mcsv = await readMonthlyCsvState(ctx);
   const devices: MonthlyDeviceView[] = serials.map((serial) => {
     const ident = identities.get(serial);
+    const dates = planMissingDates(mcsv.months[serial]?.[yyyymm] ?? null, year, month, today);
     return {
       serial,
       fileBase: ident.base,
       name: ident.name || serial,
       groupName: ident.groupName || '',
-      phase: 'days',
-      stage: 'fetch',
+      phase: dates.length > 0 ? 'days' : 'monthly',
+      stage: dates.length > 0 ? 'fetch' : 'generate',
       startDate,
       endDate,
-      nextDate: startDate,
-      daysTotal,
+      nextDate: dates[0] ?? null,
+      dates,
+      dayCursor: 0,
+      daysTotal: dates.length,
       daysDone: 0,
       daysFailed: 0,
       fetchedRows: 0,
@@ -277,16 +272,28 @@ async function createJob(
   };
 }
 
-/** 要確認・失敗の機器だけを、失敗した日（または月次CSVの生成）から再実行するジョブ */
-function retryJob(src: MonthlyJobView, targets: MonthlyDeviceView[], folder: { id: string; name: string }): MonthlyJobView {
+/**
+ * 要確認・失敗の機器だけを再実行するジョブ。
+ * v1.6.0: 月次CSVに観測データが無い日（失敗した日を含む）を計画し直して取り込む。不足が無ければ月次CSVの再検証だけを行う。
+ */
+function retryJob(
+  src: MonthlyJobView,
+  targets: MonthlyDeviceView[],
+  folder: { id: string; name: string },
+  mcsv: MonthlyCsvState,
+  today: string,
+): MonthlyJobView {
   const devices: MonthlyDeviceView[] = targets.map((d) => {
-    const monthlyOnly = d.phase === 'monthly' || (d.phase === 'done' && d.daysFailed === 0 && d.daysDone >= d.daysTotal && d.nextDate === null);
+    const dates = planMissingDates(mcsv.months[d.serial]?.[src.yyyymm] ?? null, src.year, src.month, today);
     return {
       ...d,
-      phase: monthlyOnly ? 'monthly' : 'days',
-      stage: monthlyOnly ? 'generate' : 'fetch',
-      nextDate: monthlyOnly ? null : d.nextDate ?? d.startDate,
-      daysDone: monthlyOnly ? d.daysTotal : 0,
+      phase: dates.length > 0 ? 'days' : 'monthly',
+      stage: dates.length > 0 ? 'fetch' : 'generate',
+      nextDate: dates[0] ?? null,
+      dates,
+      dayCursor: 0,
+      daysTotal: dates.length,
+      daysDone: 0,
       daysFailed: 0,
       fetchedRows: 0,
       rowsAdded: 0,
@@ -372,7 +379,6 @@ async function processJob(
     return;
   }
   const cache: FolderFileCache = { files: null };
-  const actx: AnalysisContext = ctx;
   const nowSec = (): number => Math.floor(Date.now() / 1000);
 
   for (const dev of job.devices) {
@@ -383,51 +389,40 @@ async function processJob(
     if (dev.phase === 'days') {
       dev.stage = 'fetch';
       dev.status = 'running';
-      const target: BackupTargetDevice = {
-        serial: dev.serial,
-        name: dev.name,
-        groupName: dev.groupName,
-        enabled: true,
-        intervalHours: null,
-      };
-      let date = dev.nextDate ?? dev.startDate;
       let stopped = false;
-      while (date <= dev.endDate) {
+      while (dev.dayCursor < dev.dates.length) {
         if (Date.now() - startedAt > budgetMs) {
           await persist(ctx, store, job);
           return;
         }
+        const date = dev.dates[dev.dayCursor];
         const dayStart = jstDayStartSec(date);
         const dayEnd = dayStart + DAY_SEC;
         const windowEnd = Math.min(dayEnd, nowSec());
         try {
           const api = await fetchDay(creds, dev.serial, dayStart, windowEnd - 1);
           const fetchedAtJst = jstDateTime(nowSec());
-          const outcome = await processDay(ctx, folderId, target, date, api, fetchedAtJst, dev.fileBase, cache);
-          dev.daysDone += 1;
+          // v1.6.0: 日次CSVを個別に作らず、その月の月次CSVへ統合して新バージョンとして保存・検証する
+          const outcome = await accumulateDay(
+            ctx,
+            folderId,
+            { serial: dev.serial, name: dev.name, groupName: dev.groupName, fileBase: dev.fileBase },
+            date,
+            api,
+            fetchedAtJst,
+            cache,
+          );
           dev.fetchedRows += api.points.length * Math.max(api.channels.length, 1);
-          dev.rowsAdded += outcome.added;
-          dev.rowsCorrected += outcome.corrected;
-          if (outcome.index.fileId) {
-            dev.filesSaved += 1;
-            dev.missingRows += outcome.index.missing;
-            // 保存済みファイルを自動バックアップと同じ一覧（保存データ画面・履歴）へ記録する
-            await recordRecentDailyFile(ctx, {
-              serial: dev.serial,
-              date,
-              fileId: outcome.index.fileId,
-              fileName: outcome.index.fileName,
-              sha256: outcome.index.sha256,
-              rows: outcome.index.rows,
-              bytes: outcome.index.bytes,
-              firstAt: outcome.index.firstAt,
-              lastAt: outcome.index.lastAt,
-              verifiedAt: outcome.index.verifiedAt ?? Date.now(),
-            });
-          }
           if (outcome.verified) {
+            dev.dayCursor += 1;
+            dev.daysDone += 1;
+            dev.rowsAdded += outcome.added;
+            dev.rowsCorrected += outcome.corrected;
+            dev.missingRows = outcome.missing;
+            if (outcome.uploaded) dev.filesSaved += 1;
             dev.filesVerified += 1;
-            dev.fetchOk = true;
+            dev.nextDate = dev.dates[dev.dayCursor] ?? null;
+            await persist(ctx, store, job);
           } else {
             dev.daysFailed += 1;
             dev.errors.push(`${date}: ${outcome.message}`);
@@ -435,9 +430,10 @@ async function processJob(
             dev.phase = 'done';
             dev.stage = 'done';
             dev.finishedAt = Date.now();
-            dev.status = dev.filesSaved > 0 ? 'partial' : 'failed';
+            dev.status = dev.daysDone > 0 ? 'partial' : 'failed';
             dev.saveOk = false;
-            dev.message = `Boxへ保存した内容を確認できませんでした（${date}）: ${outcome.message}`;
+            dev.fetchOk = false;
+            dev.message = `月次CSVへ統合した内容を確認できませんでした（${date}）: ${outcome.message}`;
             stopped = true;
             break;
           }
@@ -449,17 +445,13 @@ async function processJob(
           dev.phase = 'done';
           dev.stage = 'done';
           dev.finishedAt = Date.now();
-          dev.status = dev.filesSaved > 0 ? 'partial' : 'failed';
+          dev.status = dev.daysDone > 0 ? 'partial' : 'failed';
           dev.saveOk = false;
           dev.fetchOk = false;
           dev.message = `データ取得に失敗しました（${date}）: ${info.message}`;
           stopped = true;
           break;
         }
-        const next = nextDateStr(date);
-        date = next;
-        dev.nextDate = next <= dev.endDate ? next : null;
-        await persist(ctx, store, job);
       }
       if (stopped) {
         await persist(ctx, store, job);
@@ -468,7 +460,7 @@ async function processJob(
       dev.phase = 'monthly';
       dev.nextDate = null;
       dev.stage = 'generate';
-      dev.message = '月次CSVを生成しています';
+      dev.message = '月次CSVの保存内容を確認しています';
       await persist(ctx, store, job);
     }
 
@@ -482,13 +474,11 @@ async function processJob(
       dev.status = 'running';
       try {
         const ident: DeviceIdentity = { serial: dev.serial, name: dev.name, groupName: dev.groupName, base: dev.fileBase };
-        const state = await readAnalysisState(actx);
-        const prev = state.monthly[dev.serial]?.[job.yyyymm] ?? null;
-        const built = await buildMonthly(actx, folderId, ident, job.yyyymm, prev, cache, async (stage) => {
-          dev.stage = stage;
-          await persist(ctx, store, job);
-        });
-        const m = built.result;
+        dev.stage = 'verify';
+        await persist(ctx, store, job);
+        // v1.6.0: 月次CSVは1日ごとの統合時に保存・検証済み。最後に再取得して保存記録と照合する
+        const verified = await verifyMonthlyCsv(ctx, ident, job.yyyymm, cache);
+        const m = verified.result;
         dev.monthly = {
           status: m.status,
           fileName: m.fileName,
@@ -499,15 +489,14 @@ async function processJob(
           missingRows: m.missingRows,
           message: m.message,
         };
-        await recordMonthlyResult(actx, ident, built);
         dev.phase = 'done';
         dev.stage = 'done';
         dev.finishedAt = Date.now();
-        dev.fetchOk = dev.daysFailed === 0 && dev.daysDone > 0;
+        dev.fetchOk = dev.daysFailed === 0 && (dev.daysDone > 0 || veriyHasCoverage(dev));
         if ((m.status === 'ok' || m.status === 'unchanged') && m.verified) {
           dev.status = 'ok';
           dev.saveOk = true;
-          dev.message = `月次CSVを保存・確認済み（${m.rows}件）。日次CSV ${dev.filesVerified}日分を保存・確認（新規${dev.rowsAdded}件 / 訂正${dev.rowsCorrected}件）`;
+          dev.message = `月次CSVへ統合・確認済み（${m.rows}件・${m.missingDays}日は観測データなし）。この実行で${dev.daysDone}日分を統合（新規${dev.rowsAdded}件 / 訂正${dev.rowsCorrected}件）`;
         } else if (m.status === 'skipped') {
           dev.status = 'skipped';
           dev.saveOk = false;
@@ -526,8 +515,8 @@ async function processJob(
         dev.finishedAt = Date.now();
         dev.status = dev.filesSaved > 0 || dev.filesVerified > 0 ? 'partial' : 'failed';
         dev.saveOk = false;
-        dev.fetchOk = dev.daysFailed === 0 && dev.daysDone > 0;
-        dev.message = `月次CSVを生成できませんでした: ${info.message}`;
+        dev.fetchOk = dev.daysFailed === 0;
+        dev.message = `月次CSVを確認できませんでした: ${info.message}`;
       }
       await persist(ctx, store, job);
     }
@@ -651,7 +640,9 @@ export async function monthlyBackupRun(req: VercelRequest, res: VercelResponse):
       }
       const folder = await readyFolder(res, ctx);
       if (!folder) return;
-      job = retryJob(src, targets, folder);
+      const mcsv = await readMonthlyCsvState(ctx);
+      const todayJst = jstDateOf(Math.floor(Date.now() / 1000));
+      job = retryJob(src, targets, folder, mcsv, todayJst);
       store.jobs = [...store.jobs, job].slice(-MAX_JOBS);
       store.currentJobId = job.jobId;
       await writeJobStore(ctx, store);

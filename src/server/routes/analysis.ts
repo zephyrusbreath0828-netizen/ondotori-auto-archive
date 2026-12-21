@@ -34,6 +34,7 @@ import { boxConfigStatus, boxEnv, decryptJson, encryptJson, parseEncryptionKey, 
 import { readConnection } from '../lib/box/oauth.js';
 import { resolveTokenStore, StoreError, withLock, type TokenStore } from '../lib/box/store.js';
 import { buildXlsx, excelSerial, readXlsxSummary, serialToIsoDate, type XlsxCell, type XlsxSheet } from '../lib/xlsx.js';
+import { adoptMonthlyRef, verifyMonthlyCsv } from './monthlyCsv.js';
 
 /* ================================ 定数 ================================ */
 
@@ -753,6 +754,29 @@ export async function recordMonthlyResult(
   });
 }
 
+/** v1.6.0: 月次CSVへ継続統合した結果を「保存データ・解析用Excel」が読む状態へ書き込む（新しいファイルのときだけ履歴に残す） */
+export async function upsertMonthlyRef(ctx: AnalysisContext, ident: DeviceIdentity, ref: MonthlyRef): Promise<void> {
+  await withLock(ctx.store, LOCK_NAME, async () => {
+    const cur = await readAnalysisState(ctx);
+    cur.monthly[ident.serial] = cur.monthly[ident.serial] ?? {};
+    const prev = cur.monthly[ident.serial][ref.yyyymm] ?? null;
+    cur.monthly[ident.serial][ref.yyyymm] = ref;
+    if (!prev || prev.fileId !== ref.fileId) {
+      pushHistory(cur, {
+        at: Date.now(),
+        kind: 'monthly',
+        serial: ident.serial,
+        name: ident.name,
+        period: `${ref.yyyymm.slice(0, 4)}-${ref.yyyymm.slice(4, 6)}`,
+        status: ref.verified ? 'success' : 'partial',
+        message: `${ref.fileName} を作成しました（観測データ ${ref.rows}件）。以後は毎日この月次CSVへ統合します。`,
+        files: [{ fileName: ref.fileName, fileId: ref.fileId, rows: ref.rows, verified: ref.verified }],
+      });
+    }
+    await writeAnalysisState(ctx, cur);
+  });
+}
+
 /* ================================ 解析用Excelのモデル ================================ */
 
 const NUM_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
@@ -1167,9 +1191,19 @@ export async function analysisMonthly(req: VercelRequest, res: VercelResponse): 
       const yyyymm = `${year}${pad2(m)}`;
       const prev = state.monthly[ident.serial]?.[yyyymm] ?? null;
       try {
-        const built = await buildMonthly(ctx, folder.id, ident, yyyymm, prev, cache);
-        results.push(built.result);
-        if (built.ref) refs.push(built.ref);
+        if (prev && prev.fileId) {
+          // v1.6.0: 月次CSVは常設の原本。作り直さず、再取得して保存記録と照合する
+          const verified = await verifyMonthlyCsv(ctx, ident, yyyymm, cache);
+          results.push(verified.result);
+        } else {
+          // 月次CSVがまだ無い月: 旧方式の日次CSV（Boxに残っているもの）から作る（移行）。以後は月次CSVへ継続統合する
+          const built = await buildMonthly(ctx, folder.id, ident, yyyymm, prev, cache);
+          results.push(built.result);
+          if (built.ref) {
+            refs.push(built.ref);
+            await adoptMonthlyRef(ctx, ident, built.ref);
+          }
+        }
       } catch (error) {
         const info = errorInfo(error);
         results.push({
@@ -1193,8 +1227,8 @@ export async function analysisMonthly(req: VercelRequest, res: VercelResponse): 
     const message =
       failedCount === 0
         ? okCount > 0
-          ? `${year}年の月次CSVを ${okCount} か月分そろえました（新規・更新 ${results.filter((r) => r.status === 'ok').length} 件）。`
-          : `${year}年は生成できる月次CSVがありませんでした（日次データなし）。`
+          ? `${year}年の月次CSVを ${okCount} か月分確認しました（再取得して保存記録と一致 ${results.filter((r) => r.status === 'unchanged' || r.status === 'ok').length} 件）。`
+          : `${year}年は確認できる月次CSVがありませんでした（ホームの月次バックアップ、または日次自動回収で作られます）。`
         : `${failedCount} か月で失敗しました: ${results.find((r) => r.status === 'failed' || r.status === 'verify_failed')?.message ?? ''}`;
 
     await withLock(ctx.store, LOCK_NAME, async () => {

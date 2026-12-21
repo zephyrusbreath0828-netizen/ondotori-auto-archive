@@ -27,7 +27,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 
 const STAGE_LABEL: Record<MonthlyStage, string> = {
   fetch: 'データ取得中',
-  generate: 'CSV生成中',
+  generate: '月次CSVを確認中',
   save: 'Boxへ保存中',
   verify: '保存内容を確認中',
   done: '完了',
@@ -279,7 +279,7 @@ export function HomeView({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-[24px] font-bold leading-tight tracking-tightest text-ink md:text-[28px]">月次バックアップ</h1>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">対象月と機器を選ぶだけで、測定データをBoxに保存できます。</p>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">対象月と機器を選ぶだけで、測定データをBoxの月次CSV（1機器・1か月に1ファイル）にまとめて保存できます。</p>
         </div>
         <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-semibold ${TONE_CLASS[boxPill.tone]}`} role="status">
           <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
@@ -446,7 +446,7 @@ export function HomeView({
               {' '}から行えます。
             </p>
             <div className="mt-3 rounded border border-line bg-paper/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-ink-soft">
-              {year}年{month}月の測定データを T&amp;D WebStorage から取得し、Boxへ保存して内容を確認します（{selectedSerials.length}台）。
+              {year}年{month}月の測定データを T&amp;D WebStorage から取得し、その月の月次CSV（グループ名_機器名_yyyymm.csv）へ統合してBoxへ保存・確認します（{selectedSerials.length}台）。
             </div>
 
             <button
@@ -463,7 +463,7 @@ export function HomeView({
               </p>
             )}
             <p className="mt-2 text-[10.5px] leading-relaxed text-ink-mute">
-              原本CSVは削除しません。既存データと照合し、重複保存や無条件の上書きは行いません。
+              月次CSVは削除しません。既存の月次CSVに統合し、重複保存や無条件の上書きは行いません（日次CSVは作りません）。
             </p>
           </div>
         </section>

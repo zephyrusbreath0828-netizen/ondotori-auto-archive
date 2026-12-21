@@ -261,3 +261,36 @@ API: `GET /api/analysis/status`、`POST /api/analysis/monthly`、`POST /api/anal
 - 自動回収（日次自動バックアップ）はホームに小さく状態のみ表示（稼働中/停止中・最終回収日時・最終保存結果・未回収/欠測の警告）。有効化・対象機器・実行予定は「設定」画面。
 - 保存データ: タブ①「バックアップCSV」（`/api/data/files`・`/api/data/file`・`/api/data/preview`。削除・編集なし）とタブ②「Excel解析」（v1.4.0 の解析用Excelセクションをそのまま配置）。
 - 設定: Box設定（v1.2.0 の Box 連携セクション）・自動回収設定（v1.3.0 の自動バックアップセクション）・詳細設定（折りたたみ: システム情報、観測データ・月次CSV出力・月次データ取得・月次アーカイブ・取得履歴へのリンク、API接続診断、機器状態の一括診断）。
+
+## v1.6.0 月次CSVへの継続統合方式（実装済み）
+
+これまで（v1.4.0〜v1.5.0）: 1日ごとに `グループ名_機器名_yyyymmdd.csv`（日次原本CSV）を Box に保存し、あとから月次CSVへまとめていた。月次バックアップを実行すると日次CSVが大量に増えていた。
+
+これから（v1.6.0）: **Boxには原則として機器別・月別のCSVだけを保存する。**
+
+| 項目 | 内容 |
+|---|---|
+| ファイル名 | `グループ名_機器名_yyyymm.csv`（例: `神山_屋外(机中)_202611.csv`）。グループ名・機器名は T&D WebStorage の登録情報。同名機器は `_シリアル番号` 付き。内部では常にシリアル番号で機器を識別する |
+| 日次CSV | 新規作成しない（`processDay` は旧方式の互換として残すだけで、日次自動回収・月次バックアップからは呼び出さない） |
+| 統合の単位 | 1日分取得 → その月の月次CSVへ統合（`src/server/routes/monthlyCsv.ts` の `accumulateDay`） |
+| 統合の規則 | `(観測日時, チャンネル名)` をキーに重複除去。値が違えば新しい値へ更新し訂正履歴を残す。取得値が空なら既存値を消さない。観測データが0件の日は空の行を作らず、欠測を0にもしない |
+| 保存 | 既存ファイルの新バージョン（`If-Match: 更新前のSHA-1`）。412（同時更新）は上書きせず要確認。新規は `409` でも上書きしない |
+| 検証 | 保存後に再取得し、件数・観測期間（先頭/末尾の観測日時）・SHA-256・バイト数を照合。一致したときだけ「保存・確認済み」 |
+| 失敗時 | 検証に失敗したら、更新前の内容を新しいバージョンとして再保存して旧版へ戻す（`rolledBack`）。Box のバージョン履歴にも旧版が残る。戻せなかった場合は要確認として詳細を表示 |
+| 訂正履歴 | 値の訂正があった月だけ `グループ名_機器名_yyyymm_history.csv` に変更前後・取得日時を追記（監査用。観測データのCSVではない） |
+| 同時実行防止 | 機器×月ロック `ondotori:backup:lock:mcv:<serial>:<yyyymm>`（Upstash）+ Box の `If-Match` |
+| 状態 | `ondotori:backup:monthlycsv:v1`（AES-256-GCM / AAD `ondotori-backup-monthlycsv-v1`）。`ondotori:analysis:state:v1` の月次CSV記録も更新し、保存データ画面・解析用Excelは従来どおりそこを読む |
+| 月次バックアップ再実行 | 月次CSVに観測データが無い日＋今月は今日だけを取り込む（`planMissingDates`）。不足分の補完。既存データは重複しない |
+| 旧日次CSV | 自動削除しない。`POST /api/data/legacy-check` で月次CSVと内容照合（一致・月次CSVに無い行・値の違い・月次CSVのみの行）。削除は利用者が Box 上で明示的に行う |
+| 解析用Excel | 月次CSVから生成（変更なし）。1機器・1年1ファイル、先頭「解析用」シート＋`yyyymm` シート |
+| 変えないもの | Supabase 不使用、おんどとり端末の記録設定を変更しない、T&D WebStorage の元データを削除しない、既存 Box OAuth、Upstash、`api/index.ts` 単一関数、追加環境変数なし |
+
+追加・変更した API（すべて `api/index.ts` の内部ルーター経由）
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| POST | `/api/data/legacy-check` | `{serial, yyyymm}`。旧日次CSV（Boxに残っているもの）と月次CSVの内容照合（読み取りのみ） |
+| GET | `/api/data/files` | `monthly`（月次CSV一覧）と `legacyDaily`（旧日次CSVの件数概要）。`daily` 配列は廃止 |
+| POST | `/api/monthly-backup/run` | 応答の機器ごとに `dates`（取り込む日）・`dayCursor` を追加。実行内容は「日次CSV保存→月次CSV生成」から「月次CSVへ統合」に変更 |
+| POST | `/api/analysis/monthly` | 月次CSVが既にあれば再取得照合のみ（作り直さない）。無ければ旧日次CSVから作る移行経路 |
+| POST | `/api/backup/verify` | 月次CSVがある機器は月次CSVの再取得照合で確認する |

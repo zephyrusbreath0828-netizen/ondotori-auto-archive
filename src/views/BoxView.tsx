@@ -340,7 +340,7 @@ export function BoxView({
             トークンはサーバー側で暗号化して保存し、この画面には表示しません。
           </p>
         </div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.5.0</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.6.0</span>
         </div>
       )}
 
@@ -1192,8 +1192,8 @@ export function AutoBackupSection({ boxConnected, folder }: { boxConnected: bool
             <p className="text-[10.5px] leading-relaxed text-ink-mute">
               {cron?.hobbyNote} スケジュール: <code className="font-mono">{cron?.schedule}</code>（{cron?.scheduleLabel}）。
               {cron && !cron.secretConfigured && ' CRON_SECRET が未設定のため Cron からの実行は 503 になります。'}
-              日次CSVは Box の選択フォルダへ <code className="font-mono">グループ名_機器名_yyyymmdd.csv</code>（同名機器は <code className="font-mono">_シリアル番号</code> 付き）として保存し、
-              保存後に再取得して件数・観測期間・チェックサムを照合します。値の訂正があった日は <code className="font-mono">_history.csv</code> に変更履歴を追記します。
+              v1.6.0 から、日次CSVは作らず、取得した観測データをその月の月次CSV <code className="font-mono">グループ名_機器名_yyyymm.csv</code>（同名機器は <code className="font-mono">_シリアル番号</code> 付き）へ統合し、新しいバージョンとして保存します。
+              保存後に再取得して件数・観測期間・チェックサムを照合し、失敗した場合は旧版へ戻します。値の訂正があった場合は <code className="font-mono">グループ名_機器名_yyyymm_history.csv</code> に変更履歴を追記します。
             </p>
           </>
         )}
@@ -1568,7 +1568,7 @@ export function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: b
 
       <div className="space-y-4 px-4 py-4 md:px-5">
         <p className="text-[11.5px] leading-relaxed text-ink-mute">
-          Boxに保存した日次CSV（原本）から月次CSVを作り、その月次CSVを読み込んで解析用Excelを生成します。原本の日次CSVは削除・上書きしません。
+          月次CSV（原本）を読み込んで解析用Excelを生成します。月次CSVは毎日の取得データが統合される原本で、解析用Excelを作っても変更しません。Excelは1機器・1年につき1ファイルです。
           解析用Excelは先頭が「解析用」シート（日別の最高・最低・平均）、続いて年月別シート（yyyymm・A列に観測日時、B列以降に測定項目ごとの列）です。
         </p>
 
@@ -1636,12 +1636,12 @@ export function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: b
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[12.5px] font-bold text-ink">読み込む月次CSV（{year}年）</h3>
                 <button type="button" className={ANALYSIS_BTN_PRIMARY} onClick={() => void runMonthly()} disabled={busyAny || !ready}>
-                  {busy === 'monthly' ? '月次CSVを生成中…' : '月次CSVを生成（対象年）'}
+                  {busy === 'monthly' ? '月次CSVを確認中…' : '月次CSVを確認（対象年）'}
                 </button>
               </div>
               {months.length === 0 ? (
                 <p className="mt-2 text-[11.5px] text-ink-mute">
-                  この年の月次CSVはまだありません。「月次CSVを生成」を押すと、日次バックアップ（Boxの日次CSV）から月ごとに作ります（グループ名_機器名_yyyymm.csv）。
+                  この年の月次CSVはまだありません。ホームの「月次バックアップ」または日次自動回収を実行すると、その月の月次CSV（グループ名_機器名_yyyymm.csv）が作られます。旧方式の日次CSVが Box に残っている月は、「月次CSVを確認」でその日次CSVから月次CSVを作れます（移行）。
                 </p>
               ) : (
                 <div className="mt-2 overflow-x-auto">
@@ -1674,7 +1674,7 @@ export function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: b
                 </div>
               )}
               {months.some((m) => m.stale) && (
-                <p className="mt-2 text-[11px] text-warn">日次バックアップが月次CSVより新しいです（「月次CSVを生成」で取り込めます）。</p>
+                <p className="mt-2 text-[11px] text-ink-mute">※ 日次自動回収・月次バックアップを実行すると、その月の月次CSVへ自動で統合されます。</p>
               )}
               {monthlyResult && monthlyResult.results.length > 0 && (
                 <ul className="mt-2 space-y-1">

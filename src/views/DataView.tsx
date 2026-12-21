@@ -1,15 +1,17 @@
 /**
- * v1.5.0: 保存データ画面
- *   タブ① バックアップCSV … Boxに保存した日次原本CSV・月次CSVの一覧、ダウンロード、内容確認、保存結果の検証（読み取りのみ）
- *   タブ② Excel解析     … 解析用Excelの生成・ダウンロード・Boxへ保存（v1.4.0 の機能をそのまま配置）
+ * v1.6.0: 保存データ画面
+ *   タブ① バックアップCSV … 月次CSV（グループ名_機器名_yyyymm.csv）の一覧・ダウンロード・内容確認・保存結果の検証。
+ *                          保存方式が「月次CSVへの継続統合」になったため、日次CSVの一覧は表示しない。
+ *                          以前の方式でBoxに残っている日次CSVは自動削除せず、「旧日次CSV」として月次CSVとの照合だけができる。
+ *   タブ② Excel解析     … 解析用Excelの生成・ダウンロード・Boxへ保存（月次CSVから生成）
  * 原本CSVの削除・編集機能は設けない。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiClientError } from '../lib/api';
 import type {
   BoxStatusResponse,
-  DataDailyFileView,
   DataFilesResponse,
+  DataLegacyCheckResponse,
   DataMonthlyFileView,
   DataPreviewResponse,
 } from '../types';
@@ -53,7 +55,7 @@ export function DataView({ onNavigate }: { onNavigate: (tab: TabKey) => void }) 
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink md:text-[24px]">保存データ</h1>
         <p className="mt-1 text-[12.5px] leading-relaxed text-ink-mute">
-          Boxに保存したバックアップCSVの確認と、解析用Excelの作成を行います。原本のCSVは削除・編集しません（読み取り専用です）。
+          月次CSV（1機器・1か月につき1ファイル）の確認と、解析用Excelの作成を行います。原本のCSVは削除・編集しません（読み取り専用です）。
         </p>
       </div>
 
@@ -103,6 +105,8 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
   const [preview, setPreview] = useState<DataPreviewResponse | null>(null);
   const [previewBusy, setPreviewBusy] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState<string | null>(null);
+  const [legacyBusy, setLegacyBusy] = useState<string | null>(null);
+  const [legacyResult, setLegacyResult] = useState<DataLegacyCheckResponse | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -121,11 +125,11 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
     void load();
   }, [load]);
 
-  const openPreview = async (fileKind: 'daily' | 'monthly', fileId: string) => {
+  const openPreview = async (fileId: string) => {
     setPreviewBusy(fileId);
     setError(null);
     try {
-      const res = await api.dataPreview(fileKind, fileId);
+      const res = await api.dataPreview('monthly', fileId);
       setPreview(res);
     } catch (caught) {
       setError(messageOf(caught, 'ファイルの内容を取得できませんでした。'));
@@ -134,7 +138,7 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
     }
   };
 
-  /** 保存結果の検証: 月次CSVは月次CSVの再生成・照合（内容が同じなら再アップロードしない）、日次原本CSVは保存状態の照合を行う */
+  /** 保存結果の検証: 月次CSVを再取得して、保存記録の件数・観測期間・チェックサムと照合する（作り直さない） */
   const verifyMonthly = async (row: DataMonthlyFileView) => {
     setVerifyBusy(row.fileId);
     setError(null);
@@ -146,11 +150,7 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
         months: [Number(row.yyyymm.slice(4, 6))],
       });
       const first = res.results[0];
-      setNotice(
-        first
-          ? `${row.fileName}：${first.verified ? '確認済み' : '要確認'} — ${first.message}`
-          : `${row.fileName}：${res.message}`,
-      );
+      setNotice(first ? `${row.fileName}：${first.verified ? '確認済み' : '要確認'} — ${first.message}` : `${row.fileName}：${res.message}`);
       await load();
     } catch (caught) {
       setError(messageOf(caught, '保存結果を検証できませんでした。'));
@@ -159,23 +159,18 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
     }
   };
 
-  const verifyDaily = async (row: DataDailyFileView) => {
-    setVerifyBusy(row.fileId);
+  /** 旧日次CSV（以前の方式で保存されたもの）と月次CSVの内容照合。削除はしない */
+  const checkLegacy = async (serial: string, yyyymm: string) => {
+    setLegacyBusy(`${serial}-${yyyymm}`);
     setError(null);
-    setNotice(null);
+    setLegacyResult(null);
     try {
-      const res = await api.backupVerify(row.date);
-      const hit = res.results.find((r) => r.serial === row.serial && r.date === row.date);
-      setNotice(
-        hit
-          ? `${hit.fileName || row.fileName}：${hit.ok ? '確認済み' : '要確認'} — ${hit.message}`
-          : `${row.date} の保存状態を確認しました（一致 ${res.passed}件 / 不一致 ${res.failed}件）。`,
-      );
-      await load();
+      const res = await api.dataLegacyCheck({ serial, yyyymm });
+      setLegacyResult(res);
     } catch (caught) {
-      setError(messageOf(caught, '保存結果を検証できませんでした。'));
+      setError(messageOf(caught, '旧日次CSVとの照合ができませんでした。'));
     } finally {
-      setVerifyBusy(null);
+      setLegacyBusy(null);
     }
   };
 
@@ -183,15 +178,16 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
     const list = data?.monthly ?? [];
     return list.filter((m) => (serialFilter === 'all' || m.serial === serialFilter) && (yearFilter === 'all' || m.yyyymm.startsWith(yearFilter)));
   }, [data, serialFilter, yearFilter]);
-  const daily = useMemo(() => {
-    const list = data?.daily ?? [];
-    return list.filter((d) => (serialFilter === 'all' || d.serial === serialFilter) && (yearFilter === 'all' || d.date.startsWith(yearFilter)));
+
+  const legacyMonths = useMemo(() => {
+    const list = data?.legacyDaily.months ?? [];
+    return list.filter((m) => (serialFilter === 'all' || m.serial === serialFilter) && (yearFilter === 'all' || m.yyyymm.startsWith(yearFilter)));
   }, [data, serialFilter, yearFilter]);
 
   const years = useMemo(() => {
     const set = new Set<string>();
     for (const m of data?.monthly ?? []) set.add(m.yyyymm.slice(0, 4));
-    for (const d of data?.daily ?? []) set.add(d.date.slice(0, 4));
+    for (const m of data?.legacyDaily.months ?? []) set.add(m.yyyymm.slice(0, 4));
     return [...set].sort().reverse();
   }, [data]);
 
@@ -220,8 +216,10 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
       <section className="card">
         <header className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
           <div>
-            <h2 className="text-[13.5px] font-bold text-ink">バックアップCSV</h2>
-            <p className="text-[11px] text-ink-mute">月次CSV・日次原本CSVの一覧です。ダウンロード・内容確認・保存結果の検証ができます（削除・編集はできません）。</p>
+            <h2 className="text-[13.5px] font-bold text-ink">月次CSV</h2>
+            <p className="text-[11px] leading-relaxed text-ink-mute">
+              1機器・1か月につき1つのCSV（<span className="font-mono">グループ名_機器名_yyyymm.csv</span>）です。毎日の取得データはこの月次CSVへ統合されます（日次CSVは作りません）。
+            </p>
           </div>
           <button type="button" className="btn-secondary h-9 px-3 text-[12px]" disabled={loading} onClick={() => void load()}>
             {loading ? '読み込み中…' : '一覧を更新'}
@@ -255,20 +253,20 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
               ))}
             </select>
           </div>
-          <p className="ml-auto text-[11.5px] text-ink-mute">
-            月次CSV {monthly.length}件 · 日次原本CSV {daily.length}件
-          </p>
+          <p className="ml-auto text-[11.5px] text-ink-mute">月次CSV {monthly.length}件</p>
         </div>
       </section>
 
-      {/* 月次CSV */}
+      {/* 月次CSV（優先表示） */}
       <section className="card" aria-labelledby="monthly-csv-title">
         <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
-          <h2 id="monthly-csv-title" className="text-[13.5px] font-bold text-ink">月次CSV</h2>
+          <h2 id="monthly-csv-title" className="text-[13.5px] font-bold text-ink">月次CSVの一覧</h2>
           <span className="font-mono text-[10.5px] text-ink-mute">グループ名_機器名_yyyymm.csv</span>
         </header>
-        {monthly.length === 0 ? (
-          <p className="px-4 py-8 text-center text-[12.5px] text-ink-mute">条件に合う月次CSVはありません（ホームの月次バックアップで生成できます）。</p>
+        {loading ? (
+          <p className="px-4 py-8 text-center text-[12.5px] text-ink-mute">読み込み中…</p>
+        ) : monthly.length === 0 ? (
+          <p className="px-4 py-8 text-center text-[12.5px] text-ink-mute">条件に合う月次CSVはありません（ホームの月次バックアップで作成されます）。</p>
         ) : (
           <ul className="divide-y divide-line/70">
             {monthly.map((m) => (
@@ -277,7 +275,10 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
                   <div className="min-w-0">
                     <p className="text-[11px] text-ink-mute">{m.groupName || '未分類'}</p>
                     <p className="break-words text-[13.5px] font-bold text-ink">
-                      {m.name} <span className="ml-1 font-normal text-ink-soft">{m.yyyymm.slice(0, 4)}年{Number(m.yyyymm.slice(4, 6))}月</span>
+                      {m.name}{' '}
+                      <span className="ml-1 font-normal text-ink-soft">
+                        {m.yyyymm.slice(0, 4)}年{Number(m.yyyymm.slice(4, 6))}月
+                      </span>
                     </p>
                     <p className="break-all font-mono text-[11px] text-ink-soft">{m.fileName}</p>
                   </div>
@@ -286,7 +287,7 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
                       m.verified ? 'border-ok/30 bg-ok/[0.07] text-ok' : 'border-warn/30 bg-warn/[0.07] text-warn'
                     }`}
                   >
-                    {m.verified ? '確認済み' : '要確認'}
+                    {m.verified ? '保存・確認済み' : '要確認'}
                   </span>
                 </div>
                 <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] sm:grid-cols-4">
@@ -295,18 +296,34 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
                     <dd className="num text-ink">{m.rows.toLocaleString('ja-JP')} 件</dd>
                   </div>
                   <div>
-                    <dt className="text-ink-mute">保存日時</dt>
-                    <dd className="num text-ink">{formatEpochJst(m.verifiedAt ?? m.generatedAt)}</dd>
+                    <dt className="text-ink-mute">最終更新（統合）</dt>
+                    <dd className="num text-ink">{formatEpochJst(m.updatedAt ?? m.verifiedAt ?? m.generatedAt)}</dd>
                   </div>
                   <div>
-                    <dt className="text-ink-mute">データ日数</dt>
-                    <dd className="num text-ink">{m.daysCovered}日（欠測日 {m.missingDays}日）</dd>
+                    <dt className="text-ink-mute">観測データの日数</dt>
+                    <dd className="num text-ink">
+                      {m.daysCovered}日{m.missingDays > 0 ? `（データなし ${m.missingDays}日）` : ''}
+                    </dd>
                   </div>
                   <div>
-                    <dt className="text-ink-mute">サイズ</dt>
-                    <dd className="num text-ink">{formatBytes(m.bytes)}</dd>
+                    <dt className="text-ink-mute">サイズ / 版</dt>
+                    <dd className="num text-ink">
+                      {formatBytes(m.bytes)}
+                      {typeof m.version === 'number' && m.version > 0 ? ` · 第${m.version}版` : ''}
+                    </dd>
                   </div>
                 </dl>
+                {(m.corrections ?? 0) > 0 && (
+                  <p className="mt-1 text-[11px] text-ink-soft">
+                    訂正を {m.corrections} 件記録しています（変更履歴 <span className="font-mono">{m.fileName.replace(/\.csv$/, '_history.csv')}</span> に保持）。
+                  </p>
+                )}
+                {m.missingDays > 0 && Array.isArray(m.missingDayList) && m.missingDayList.length > 0 && (
+                  <p className="mt-1 text-[11px] text-warn">
+                    観測データが無い日があります（データ取得できない期間の警告）：{m.missingDayList.join('、')}
+                    {m.missingDays > m.missingDayList.length ? ` ほか${m.missingDays - m.missingDayList.length}日` : ''}
+                  </p>
+                )}
                 {m.verifyError && <p className="mt-1 text-[11.5px] text-err">{m.verifyError}</p>}
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <a
@@ -319,7 +336,7 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
                     type="button"
                     className="min-h-[40px] rounded border border-line bg-white px-3 text-[12.5px] font-semibold text-ink hover:border-ink-mute/50 disabled:opacity-40"
                     disabled={previewBusy !== null || verifyBusy !== null}
-                    onClick={() => void openPreview('monthly', m.fileId)}
+                    onClick={() => void openPreview(m.fileId)}
                   >
                     {previewBusy === m.fileId ? '読み込み中…' : '内容確認'}
                   </button>
@@ -343,9 +360,11 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
         <section className="card" aria-labelledby="preview-title">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
             <div>
-              <h2 id="preview-title" className="text-[13.5px] font-bold text-ink">内容確認（{preview.kind === 'monthly' ? '月次CSV' : '日次原本CSV'}）</h2>
+              <h2 id="preview-title" className="text-[13.5px] font-bold text-ink">内容確認（月次CSV）</h2>
               <p className="break-all font-mono text-[11px] text-ink-soft">{preview.fileName}</p>
-              <p className="text-[11px] text-ink-mute">全 {preview.totalRows.toLocaleString('ja-JP')} 行のうち先頭 {preview.shown} 行を表示 · {formatBytes(preview.bytes)}</p>
+              <p className="text-[11px] text-ink-mute">
+                全 {preview.totalRows.toLocaleString('ja-JP')} 行のうち先頭 {preview.shown} 行を表示 · {formatBytes(preview.bytes)}
+              </p>
             </div>
             <button type="button" className="btn-ghost h-9 px-3 text-[12px]" onClick={() => setPreview(null)}>
               閉じる
@@ -378,66 +397,115 @@ function BackupCsvTab({ box, onGoSettings }: { box: BoxStatusResponse | null; on
         </section>
       )}
 
-      {/* 日次原本CSV */}
-      <section className="card" aria-labelledby="daily-csv-title">
-        <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
-          <h2 id="daily-csv-title" className="text-[13.5px] font-bold text-ink">日次原本CSV</h2>
-          <span className="font-mono text-[10.5px] text-ink-mute">グループ名_機器名_yyyymmdd.csv</span>
-        </header>
-        {daily.length === 0 ? (
-          <p className="px-4 py-8 text-center text-[12.5px] text-ink-mute">条件に合う日次原本CSVはありません。</p>
-        ) : (
+      {/* 旧日次CSV（以前の方式で保存されたもの。自動削除しない） */}
+      {data && data.legacyDaily.count > 0 && (
+        <section className="card" aria-labelledby="legacy-title">
+          <header className="border-b border-line px-4 py-3 md:px-5">
+            <h2 id="legacy-title" className="text-[13.5px] font-bold text-ink">旧日次CSV（以前の方式で保存されたもの）</h2>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-ink-mute">
+              保存方式を変える前に作られた日次CSVです。<strong className="font-semibold text-ink-soft">自動削除しません。</strong>
+              月次CSVと照合して、内容がすべて月次CSVに含まれていることを確認してから、必要に応じてBoxで削除してください。
+            </p>
+          </header>
           <ul className="divide-y divide-line/70">
-            {daily.map((d) => (
-              <li key={`${d.serial}-${d.date}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 md:px-5">
+            {legacyMonths.map((l) => (
+              <li key={`${l.serial}-${l.yyyymm}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 md:px-5">
                 <div className="min-w-0">
-                  <p className="text-[11px] text-ink-mute">{d.groupName || '未分類'}</p>
+                  <p className="text-[11px] text-ink-mute">{l.groupName || '未分類'}</p>
                   <p className="break-words text-[13px] font-bold text-ink">
-                    {d.name} <span className="ml-1 font-normal text-ink-soft">{d.date}</span>
+                    {l.name} <span className="ml-1 font-normal text-ink-soft">{l.yyyymm.slice(0, 4)}年{Number(l.yyyymm.slice(4, 6))}月</span>
                   </p>
-                  <p className="break-all font-mono text-[10.5px] text-ink-mute">{d.fileName}</p>
-                  <p className="mt-0.5 text-[11px] text-ink-mute">
-                    観測データ {d.rows.toLocaleString('ja-JP')} 件 · {formatBytes(d.bytes)} · 保存 {formatEpochJst(d.verifiedAt)}
+                  <p className="text-[11px] text-ink-mute">
+                    日次CSV {l.files}ファイル · 観測データ {l.rows.toLocaleString('ja-JP')} 件（保持中）
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11px] font-semibold ${
-                      d.verified ? 'border-ok/30 bg-ok/[0.07] text-ok' : 'border-warn/30 bg-warn/[0.07] text-warn'
-                    }`}
-                  >
-                    {d.verified ? '確認済み' : '要確認'}
-                  </span>
-                  <a
-                    href={api.dataFileUrl('daily', d.fileId)}
-                    className="inline-flex min-h-[40px] items-center rounded border border-line bg-white px-3 text-[12.5px] font-semibold text-ink hover:border-ink-mute/50"
-                  >
-                    ダウンロード
-                  </a>
-                  <button
-                    type="button"
-                    className="min-h-[40px] rounded border border-line bg-white px-3 text-[12.5px] font-semibold text-ink hover:border-ink-mute/50 disabled:opacity-40"
-                    disabled={previewBusy !== null || verifyBusy !== null}
-                    onClick={() => void openPreview('daily', d.fileId)}
-                  >
-                    {previewBusy === d.fileId ? '読み込み中…' : '内容確認'}
-                  </button>
-                  <button
-                    type="button"
-                    className="min-h-[40px] rounded border border-line bg-white px-3 text-[12.5px] font-semibold text-ink hover:border-ink-mute/50 disabled:opacity-40"
-                    disabled={previewBusy !== null || verifyBusy !== null}
-                    onClick={() => void verifyDaily(d)}
-                  >
-                    {verifyBusy === d.fileId ? '検証中…' : '検証'}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="min-h-[40px] rounded border border-line bg-white px-3 text-[12.5px] font-semibold text-ink hover:border-ink-mute/50 disabled:opacity-40"
+                  disabled={legacyBusy !== null}
+                  onClick={() => void checkLegacy(l.serial, l.yyyymm)}
+                >
+                  {legacyBusy === `${l.serial}-${l.yyyymm}` ? '照合中…' : '月次CSVと照合'}
+                </button>
               </li>
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+      )}
+
+      {legacyResult && (
+        <section className="card" aria-labelledby="legacy-result-title">
+          <header className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3 md:px-5">
+            <div>
+              <h2 id="legacy-result-title" className="text-[13.5px] font-bold text-ink">旧日次CSVとの照合結果</h2>
+              <p className="text-[11px] text-ink-mute">
+                {legacyResult.yyyymm.slice(0, 4)}年{Number(legacyResult.yyyymm.slice(4, 6))}月 · 月次CSV {legacyResult.monthly.fileName}（{legacyResult.monthly.rows.toLocaleString('ja-JP')}件）
+              </p>
+            </div>
+            <span
+              className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[11.5px] font-semibold ${
+                legacyResult.clean ? 'border-ok/30 bg-ok/[0.07] text-ok' : 'border-warn/30 bg-warn/[0.07] text-warn'
+              }`}
+            >
+              {legacyResult.clean ? '月次CSVにすべて含まれています' : '確認が必要'}
+            </span>
+          </header>
+          <div className="px-4 py-3 md:px-5">
+            <p className="text-[12.5px] leading-relaxed text-ink-soft">{legacyResult.message}</p>
+            <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] sm:grid-cols-4">
+              <div>
+                <dt className="text-ink-mute">一致した行</dt>
+                <dd className="num text-ink">{legacyResult.matched.toLocaleString('ja-JP')} 件</dd>
+              </div>
+              <div>
+                <dt className="text-ink-mute">月次CSVに無い行</dt>
+                <dd className={`num ${legacyResult.onlyInLegacy > 0 ? 'text-err' : 'text-ink'}`}>{legacyResult.onlyInLegacy} 件</dd>
+              </div>
+              <div>
+                <dt className="text-ink-mute">値の違い</dt>
+                <dd className={`num ${legacyResult.valueDiff > 0 ? 'text-warn' : 'text-ink'}`}>{legacyResult.valueDiff} 件</dd>
+              </div>
+              <div>
+                <dt className="text-ink-mute">旧日次CSVだけに無い行（月次CSVのみ）</dt>
+                <dd className="num text-ink-mute">{legacyResult.onlyInMonthly} 件</dd>
+              </div>
+            </dl>
+            {legacyResult.samples.length > 0 && (
+              <table className="mt-3 w-full text-left text-[11.5px]">
+                <thead>
+                  <tr className="text-[10px] uppercase tracking-[0.08em] text-ink-mute">
+                    <th className="py-1 pr-2 font-semibold">観測日時</th>
+                    <th className="py-1 pr-2 font-semibold">チャンネル</th>
+                    <th className="py-1 pr-2 font-semibold">旧日次CSV</th>
+                    <th className="py-1 pr-2 font-semibold">月次CSV</th>
+                    <th className="py-1 font-semibold">内容</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {legacyResult.samples.map((s, i) => (
+                    <tr key={i} className="border-t border-line/50">
+                      <td className="whitespace-nowrap py-1 pr-2 font-mono text-ink-soft">{s.observedAt}</td>
+                      <td className="py-1 pr-2 text-ink-soft">{s.channel}</td>
+                      <td className="py-1 pr-2 font-mono text-ink-soft">{s.legacyValue}</td>
+                      <td className="py-1 pr-2 font-mono text-ink-soft">{s.monthlyValue || '（なし）'}</td>
+                      <td className="py-1 text-ink-soft">{s.kind === 'only_legacy' ? '月次CSVに無い' : '値が違う'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {legacyResult.legacy.truncated && (
+              <p className="mt-2 text-[11px] text-warn">旧日次CSVが多いため、先頭40ファイルだけを照合しました。</p>
+            )}
+            <p className="mt-2 text-[10.5px] leading-relaxed text-ink-mute">
+              この照合は読み取りだけで、ファイルを削除・変更しません。削除が必要な場合は、Box上で対象ファイルを選んで利用者が明示的に操作してください。
+            </p>
+          </div>
+        </section>
+      )}
+
       <p className="text-[10.5px] leading-relaxed text-ink-mute">
-        一覧は直近に保存・検証したファイルです（日次原本CSVは最大120件）。容量の大きいファイルのダウンロードはBoxの上限に満たない場合があります。
+        月次CSVは Box の保存先フォルダに置かれます。毎日の取得時に新しいバージョンとして保存され、更新前の内容は Box のファイル履歴に残ります。観測データが0件の日は月次CSVに空の行を作らず、欠測（0扱い）にもしません。
       </p>
     </div>
   );

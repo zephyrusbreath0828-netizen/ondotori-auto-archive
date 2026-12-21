@@ -42,6 +42,7 @@ import {
 } from '../lib/box/config.js';
 import { readConnection } from '../lib/box/oauth.js';
 import { resolveTokenStore, StoreError, withLock, type TokenStore } from '../lib/box/store.js';
+import { accumulateDay, readMonthlyCsvState, verifyMonthlyCsv, yyyymmOf, type MonthlyCsvRef } from './monthlyCsv.js';
 
 /* ================================ 定数 ================================ */
 
@@ -65,8 +66,8 @@ const MAX_PAGES_PER_DAY = 6;
 const MAX_RUN_DAYS_PER_DEVICE = 62;
 const RATE_GAP_MS = 3200;
 const MAX_STORED_FAILURES = 20;
-const MAX_RECENT_FILES = 120;
 const MAX_RUN_HISTORY = 30;
+const MAX_RECENT_FILES = 120;
 const HISTORY_SUFFIX = '_history.csv';
 
 const DEFAULT_INTERVAL_HOURS = 24;
@@ -1101,14 +1102,15 @@ async function processDevice(
     try {
       const api = await fetchDay(creds, serial, dayStart, windowEnd - 1);
       const fetchedAtJst = jstDateTime(Math.floor(Date.now() / 1000));
-      const outcome = await processDay(ctx, folderId, target, date, api, fetchedAtJst, fileBase, cache);
+      // v1.6.0: 日次CSVは作らず、その月の月次CSV（グループ名_機器名_yyyymm.csv）へ統合して新バージョンとして保存・検証する
+      const outcome = await accumulateDay(ctx, folderId, { serial, name: target.name, groupName: target.groupName ?? '', fileBase }, date, api, fetchedAtJst, cache);
       if (!outcome.verified) {
         files.push({
           serial,
           date,
-          fileName: outcome.index.fileName,
-          fileId: outcome.index.fileId ?? '',
-          rows: outcome.index.rows,
+          fileName: outcome.fileName,
+          fileId: outcome.fileId,
+          rows: outcome.rows,
           verified: false,
           verifyError: outcome.message,
           verifiedAt: null,
@@ -1129,38 +1131,23 @@ async function processDevice(
       }
       daysProcessed += 1;
       creditTotals(state, dev, outcome.added, outcome.corrected, outcome.missingDelta);
-      if (outcome.index.fileId) {
+      if (outcome.fileId) {
         files.push({
           serial,
           date,
-          fileName: outcome.index.fileName,
-          fileId: outcome.index.fileId,
-          rows: outcome.index.rows,
+          fileName: outcome.fileName,
+          fileId: outcome.fileId,
+          rows: outcome.rows,
           verified: true,
           verifyError: null,
-          verifiedAt: outcome.index.verifiedAt ?? Date.now(),
+          verifiedAt: outcome.verifiedAt ?? Date.now(),
         });
-        state.recentFiles = [
-          ...state.recentFiles.filter((f) => !(f.serial === serial && f.date === date)),
-          {
-            serial,
-            date,
-            fileId: outcome.index.fileId,
-            fileName: outcome.index.fileName,
-            sha256: outcome.index.sha256,
-            rows: outcome.index.rows,
-            bytes: outcome.index.bytes,
-            firstAt: outcome.index.firstAt,
-            lastAt: outcome.index.lastAt,
-            verifiedAt: outcome.index.verifiedAt ?? Date.now(),
-          },
-        ].slice(-MAX_RECENT_FILES);
       }
       added += outcome.added;
       corrected += outcome.corrected;
       missingDelta += outcome.missingDelta;
       lastMessage = outcome.message;
-      if (!outcome.uploaded && outcome.index.rows === 0) dev.daysWithoutData += 1;
+      if (!outcome.uploaded && outcome.rows === 0) dev.daysWithoutData += 1;
       dev.lastFetchAt = Date.now();
       dev.lastBackupAt = Date.now();
       const cover = Math.min(dayEnd, nowSec);
@@ -1207,13 +1194,13 @@ async function processDevice(
 
   const message =
     status === 'ok'
-      ? `${daysProcessed}日分を保存・検証済み（新規${added}件 / 訂正${corrected}件）: ${lastMessage}`
+      ? `${daysProcessed}日分を月次CSVへ統合・検証済み（新規${added}件 / 訂正${corrected}件）: ${lastMessage}`
       : status === 'skipped'
         ? lastMessage || '取得対象の日がありませんでした'
         : status === 'partial'
           ? budgetHit
-            ? `${daysProcessed}日分を保存。時間予算のため残りは次回に続行します`
-            : `${daysProcessed}日分を保存後、失敗: ${failures[0]?.message ?? ''}`
+            ? `${daysProcessed}日分を月次CSVへ統合。時間予算のため残りは次回に続行します`
+            : `${daysProcessed}日分を月次CSVへ統合後、失敗: ${failures[0]?.message ?? ''}`
           : `失敗: ${failures[0]?.message ?? '不明なエラー'}`;
 
   return {
@@ -1796,6 +1783,56 @@ export async function backupVerify(req: VercelRequest, res: VercelResponse): Pro
     const date = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null;
     const { settings } = await readSettings(ctx.env, ctx.store, ctx.key);
     const state = await readState(ctx.env, ctx.store, ctx.key);
+
+    // v1.6.0: 月次CSVへ継続統合する方式。保存状態の確認は月次CSVの再取得照合で行う
+    const mcsv = await readMonthlyCsvState(ctx);
+    const monthlyTargets: Array<{ serial: string; yyyymm: string }> = [];
+    if (date) {
+      const targetMonth = yyyymmOf(date);
+      for (const [serial, byMonth] of Object.entries(mcsv.months)) {
+        if (byMonth?.[targetMonth]?.fileId) monthlyTargets.push({ serial, yyyymm: targetMonth });
+      }
+    } else {
+      for (const [serial, byMonth] of Object.entries(mcsv.months)) {
+        const latest = (Object.values(byMonth ?? {}) as MonthlyCsvRef[])
+          .filter((m) => m && m.fileId)
+          .sort((a, b) => a.yyyymm.localeCompare(b.yyyymm))
+          .slice(-1)[0];
+        if (latest) monthlyTargets.push({ serial, yyyymm: latest.yyyymm });
+      }
+    }
+    if (monthlyTargets.length > 0) {
+      const out = [];
+      let passed = 0;
+      let failed = 0;
+      for (const t of monthlyTargets) {
+        const ref = mcsv.months[t.serial]?.[t.yyyymm] ?? null;
+        const configured = settings.devices.find((d) => d.serial === t.serial) ?? null;
+        const known = configured ?? state.devices[t.serial] ?? null;
+        const ident = {
+          serial: t.serial,
+          name: known?.name || ref?.fileBase || t.serial,
+          groupName: configured?.groupName ?? '',
+          base: ref?.fileBase ?? t.serial,
+        };
+        const verified = await verifyMonthlyCsv(ctx, ident, t.yyyymm);
+        const r = verified.result;
+        if (r.verified) passed += 1;
+        else failed += 1;
+        out.push({
+          serial: t.serial,
+          date: t.yyyymm,
+          fileId: r.fileId,
+          fileName: r.fileName,
+          ok: r.verified,
+          checks: { checksum: r.verified, rows: r.verified, period: r.verified },
+          rows: r.rows,
+          message: r.message,
+        });
+      }
+      ok(res, { checked: out.length, passed, failed, results: out });
+      return;
+    }
 
     const targets: Array<{ serial: string; date: string }> = [];
     if (date) {

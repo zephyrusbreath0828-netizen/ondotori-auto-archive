@@ -24,7 +24,7 @@ const STATUS_TONE: Record<string, string> = {
 
 const TRIGGER_LABEL: Record<string, string> = { manual: '手動', cron: '自動', retry: '再実行' };
 
-export function HistoryView() {
+export function HistoryView({ embedded = false }: { embedded?: boolean } = {}) {
   const [jobs, setJobs] = useState<JobView[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -80,17 +80,19 @@ export function HistoryView() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">取得履歴</h1>
-          <p className="mt-1 text-[12px] text-ink-mute">
-            実行日時・対象年月・機器ごとの取得件数・結果を確認できます。失敗した機器だけを再実行できます。
-          </p>
+      {!embedded && (
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">取得履歴</h1>
+            <p className="mt-1 text-[12px] text-ink-mute">
+              実行日時・対象年月・機器ごとの取得件数・結果を確認できます。失敗した機器だけを再実行できます。
+            </p>
+          </div>
+          <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={() => void load()}>
+            更新
+          </button>
         </div>
-        <button type="button" className="btn-ghost h-8 px-2.5 text-[12px]" onClick={() => void load()}>
-          更新
-        </button>
-      </div>
+      )}
 
       {error && <Notice tone="error" title={error} />}
       {notice && <Notice tone="success" title={notice} />}

@@ -251,3 +251,13 @@ Vercel Cron（1日1回・CRON_SECRET で認証）
 | 状態 | Upstash Redis の `ondotori:analysis:state:v1`（AES-256-GCM・AAD `ondotori-analysis-state-v1`）。日次索引 `ondotori:backup:file:v1:<serial>:<date>` を読み取り専用で参照 |
 
 API: `GET /api/analysis/status`、`POST /api/analysis/monthly`、`POST /api/analysis/excel`、`GET /api/analysis/excel/download`、`POST /api/analysis/excel/save`、`POST /api/analysis/excel/folder`、`POST /api/analysis/update-policy`。
+
+
+## v1.5.0 ホーム画面の再設計（実装済み）
+
+- ヘッダー: ホーム｜機器管理｜保存データ｜設定｜ログアウト。取得履歴は独立メニューから外し、ホームの折りたたみ「過去の実行履歴」に統合（データと詳細表示は維持）。
+- ホーム「月次バックアップ」: STEP1 対象月（初期値は前月・未来は不可）→ STEP2 機器（T&D WebStorage 登録機器。グループ名・機器名・状態、すべて選択/解除）→ STEP3 保存先と「月次バックアップを実行」。実行結果は 保存・確認済み / 要確認 / 失敗 / 未実行 の4状態で表示し、要確認・失敗には「再実行」。
+- 実行エンジン: `src/server/routes/monthlyBackup.ts`。1日ごとに `fetchDay` → `processDay`（既存照合・重複検出・補完・原本CSV保存・再取得照合）→ 月の最終日に `buildMonthly`（月次CSV生成・Box保存・再取得照合）→ `recordMonthlyResult`。時間予算で区切り、`{jobId}` で続きから再開。実行中は専用ロック（`ondotori:backup:lock:monthly`）で二重実行を防止。
+- 自動回収（日次自動バックアップ）はホームに小さく状態のみ表示（稼働中/停止中・最終回収日時・最終保存結果・未回収/欠測の警告）。有効化・対象機器・実行予定は「設定」画面。
+- 保存データ: タブ①「バックアップCSV」（`/api/data/files`・`/api/data/file`・`/api/data/preview`。削除・編集なし）とタブ②「Excel解析」（v1.4.0 の解析用Excelセクションをそのまま配置）。
+- 設定: Box設定（v1.2.0 の Box 連携セクション）・自動回収設定（v1.3.0 の自動バックアップセクション）・詳細設定（折りたたみ: システム情報、観測データ・月次CSV出力・月次データ取得・月次アーカイブ・取得履歴へのリンク、API接続診断、機器状態の一括診断）。

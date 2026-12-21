@@ -13,11 +13,25 @@ import type { TabKey } from '../Tabs';
 const NAV: Array<{ key: TabKey; label: string }> = [
   { key: 'home', label: 'ホーム' },
   { key: 'devices', label: '機器管理' },
-  { key: 'history', label: '取得履歴' },
-  { key: 'box', label: 'BOX' },
+  { key: 'data', label: '保存データ' },
+  { key: 'settings', label: '設定' },
 ];
 
-export const APP_VERSION = 'v1.4.0';
+/** ホーム配下の画面を開いているとき、どのメニューを強調するか */
+const PARENT: Partial<Record<TabKey, TabKey>> = {
+  data: 'data',
+  csv: 'data',
+  monthly: 'data',
+  archive: 'data',
+  settings: 'settings',
+  box: 'settings',
+  diagnosis: 'settings',
+  test: 'settings',
+  devices: 'devices',
+  monitor: 'devices',
+};
+
+export const APP_VERSION = 'v1.5.0';
 
 export function MobileHeader({
   tab,
@@ -33,7 +47,7 @@ export function MobileHeader({
   const panelRef = useRef<HTMLDivElement>(null);
 
   /* ホーム配下の画面（月次CSV など）を開いているときは「ホーム」を強調する */
-  const activeKey: TabKey = NAV.some((item) => item.key === tab) ? tab : 'home';
+  const activeKey: TabKey = NAV.some((item) => item.key === tab) ? tab : PARENT[tab] ?? 'home';
 
   useEffect(() => {
     if (!open) return;
@@ -145,7 +159,7 @@ export function MobileHeader({
               </ul>
             </nav>
             <p className="px-4 py-3 text-[10.5px] leading-relaxed text-ink-mute">
-              月次CSV出力・月次データ取得・月次アーカイブは、ホームで機器を選択したあとの操作バーから開きます。Boxの接続とバックアップは「BOX」から開きます。
+              ホームでは対象月と機器を選んで月次バックアップを実行します。Boxの接続・自動回収・詳細設定は「設定」、保存済みのCSVとExcelは「保存データ」から開きます。
             </p>
           </div>
         </>

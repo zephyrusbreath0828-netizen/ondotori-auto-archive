@@ -12,6 +12,8 @@ import { readCredentials } from './lib/webstorage.js';
 import { isSupabaseConfigured, supabaseMissingVars } from './lib/supabase.js';
 import { backupRetry, backupRun, backupSaveSettings, backupStatus, backupVerify, cronBackup } from './routes/backup.js';
 import { analysisExcelDownload, analysisExcelFolder, analysisExcelGenerate, analysisExcelSave, analysisMonthly, analysisStatus, analysisUpdatePolicy } from './routes/analysis.js';
+import { monthlyBackupRun, monthlyBackupStatus } from './routes/monthlyBackup.js';
+import { dataFileDownload, dataFiles, dataPreview } from './routes/data.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -94,6 +96,14 @@ const ROUTES: Record<string, Route> = {
   '/backup/retry': { methods: ['POST'], run: backupRetry },
   '/backup/verify': { methods: ['POST'], run: backupVerify },
   '/cron/backup': { methods: ['GET'], run: cronBackup },
+
+  // v1.5.0: ホームの月次バックアップ（既存の取得・保存・検証処理を再利用）
+  '/monthly-backup/status': { methods: ['GET'], run: monthlyBackupStatus },
+  '/monthly-backup/run': { methods: ['POST'], run: monthlyBackupRun },
+  // v1.5.0: 保存データ画面（読み取り専用。原本CSVを変更・削除しない）
+  '/data/files': { methods: ['GET'], run: dataFiles },
+  '/data/file': { methods: ['GET'], run: dataFileDownload },
+  '/data/preview': { methods: ['GET'], run: dataPreview },
 
   // v1.4.0: 月次CSV・解析用Excel（Box の日次CSVから生成。原本は削除しない）
   '/analysis/status': { methods: ['GET'], run: analysisStatus },

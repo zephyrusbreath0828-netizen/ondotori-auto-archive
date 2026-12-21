@@ -822,3 +822,123 @@ export interface AnalysisExcelSaveResponse {
   sheets: AnalysisExcelSheetView[];
   message: string;
 }
+
+
+/* ===== v1.5.0: ホーム「月次バックアップ」・保存データ ===== */
+
+export type MonthlyStage = 'fetch' | 'generate' | 'save' | 'verify' | 'done';
+
+export interface MonthlyBackupDeviceView {
+  serial: string;
+  fileBase: string;
+  name: string;
+  groupName: string;
+  phase: 'days' | 'monthly' | 'done';
+  stage: MonthlyStage;
+  startDate: string;
+  endDate: string;
+  nextDate: string | null;
+  daysTotal: number;
+  daysDone: number;
+  daysFailed: number;
+  fetchedRows: number;
+  rowsAdded: number;
+  rowsCorrected: number;
+  missingRows: number;
+  filesSaved: number;
+  filesVerified: number;
+  fetchOk: boolean;
+  saveOk: boolean;
+  monthly: {
+    status: string;
+    fileName: string;
+    fileId: string;
+    rows: number;
+    verified: boolean;
+    missingDays: number;
+    missingRows: number;
+    message: string;
+  } | null;
+  status: 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
+  message: string;
+  errors: string[];
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface MonthlyBackupJobView {
+  jobId: string;
+  trigger: 'manual' | 'retry';
+  retryOf: string | null;
+  year: number;
+  month: number;
+  yyyymm: string;
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  startedAt: number;
+  finishedAt: number | null;
+  updatedAt: number;
+  folder: BoxFolderRef | null;
+  devices: MonthlyBackupDeviceView[];
+  message: string;
+}
+
+export interface MonthlyBackupStatusResponse {
+  configured: boolean;
+  missing: string[];
+  problems: string[];
+  box: { connected: boolean; folder: BoxFolderRef | null };
+  running: boolean;
+  job: MonthlyBackupJobView | null;
+  history: MonthlyBackupJobView[];
+}
+
+export interface DataDailyFileView {
+  serial: string;
+  name: string;
+  groupName: string;
+  date: string;
+  fileName: string;
+  fileId: string;
+  rows: number;
+  bytes: number;
+  verified: boolean;
+  verifiedAt: number | null;
+  firstAt: string | null;
+  lastAt: string | null;
+}
+
+export interface DataMonthlyFileView {
+  serial: string;
+  name: string;
+  groupName: string;
+  yyyymm: string;
+  fileName: string;
+  fileId: string;
+  rows: number;
+  bytes: number;
+  verified: boolean;
+  verifiedAt: number | null;
+  generatedAt: number;
+  daysCovered: number;
+  missingDays: number;
+  missingRows: number;
+  verifyError: string | null;
+}
+
+export interface DataFilesResponse {
+  box: { connected: boolean; folder: BoxFolderRef | null };
+  devices: Array<{ serial: string; name: string; groupName: string }>;
+  daily: DataDailyFileView[];
+  monthly: DataMonthlyFileView[];
+}
+
+export interface DataPreviewResponse {
+  fileName: string;
+  serial: string;
+  kind: 'daily' | 'monthly';
+  totalRows: number;
+  bytes: number;
+  header: string[];
+  rows: string[][];
+  shown: number;
+}

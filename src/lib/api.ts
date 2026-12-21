@@ -87,6 +87,10 @@ import type {
   RowsPage,
   SessionInfo,
   TestResult,
+  DataFilesResponse,
+  DataPreviewResponse,
+  MonthlyBackupJobView,
+  MonthlyBackupStatusResponse,
 } from '../types';
 
 export const api = {
@@ -200,7 +204,7 @@ export const api = {
     const qs = query.toString();
     return request<AnalysisStatusResponse>(`/api/analysis/status${qs ? `?${qs}` : ''}`);
   },
-  analysisMonthly: (input: { serial: string; year: number }) =>
+  analysisMonthly: (input: { serial: string; year: number; months?: number[] }) =>
     request<AnalysisMonthlyResponse>('/api/analysis/monthly', { method: 'POST', body: JSON.stringify(input) }),
   analysisExcelGenerate: (input: { serial: string; year: number }) =>
     request<AnalysisExcelGenerateResponse>('/api/analysis/excel', { method: 'POST', body: JSON.stringify(input) }),
@@ -216,6 +220,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+
+  /* ===== v1.5.0: ホームの月次バックアップ・保存データ ===== */
+  monthlyBackupStatus: () => request<MonthlyBackupStatusResponse>('/api/monthly-backup/status'),
+  monthlyBackupRun: (input: { year?: number; month?: number; serials?: string[]; jobId?: string; retryOf?: string }) =>
+    request<MonthlyBackupJobView>('/api/monthly-backup/run', { method: 'POST', body: JSON.stringify(input) }),
+  dataFiles: () => request<DataFilesResponse>('/api/data/files'),
+  dataPreview: (kind: 'daily' | 'monthly', fileId: string) =>
+    request<DataPreviewResponse>(`/api/data/preview?kind=${kind}&fileId=${encodeURIComponent(fileId)}`),
+  dataFileUrl: (kind: 'daily' | 'monthly', fileId: string) =>
+    `/api/data/file?kind=${kind}&fileId=${encodeURIComponent(fileId)}`,
 };
 
 export type { MonthRow };

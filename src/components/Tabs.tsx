@@ -1,36 +1,55 @@
-export type TabKey = 'home' | 'diagnosis' | 'test' | 'csv' | 'monthly' | 'archive' | 'devices' | 'history' | 'box';
-
 /**
- * v1.1.5 ヘッダーメニュー（PC版）
+ * v1.5.0 ヘッダーメニュー（PC版）
  *
- * v1.3.0: ヘッダーに出すのは「ホーム / 機器管理 / 取得履歴 / BOX」の4画面。
- * 月次CSV出力・月次データ取得・月次アーカイブ・接続テストはホーム画面の操作パネルから開く
- * （画面と処理は残しており、ホーム配下の画面として表示する）。
+ * ヘッダーは「ホーム / 機器管理 / 保存データ / 設定」の4画面。
+ * それ以外の画面（観測データ・月次CSV出力・月次データ取得・月次アーカイブ・取得履歴・接続診断）は
+ * ホーム配下の画面として残しており、保存データ・設定・ホームの各画面から開ける。
+ * 取得履歴は独立したメニューから外し、ホームの「過去の実行履歴」に統合した。
  */
+export type TabKey =
+  | 'home'
+  | 'monitor'
+  | 'diagnosis'
+  | 'test'
+  | 'csv'
+  | 'monthly'
+  | 'archive'
+  | 'devices'
+  | 'history'
+  | 'data'
+  | 'settings'
+  | 'box';
+
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'home', label: 'ホーム' },
   { key: 'devices', label: '機器管理' },
-  { key: 'history', label: '取得履歴' },
-  { key: 'box', label: 'BOX' },
+  { key: 'data', label: '保存データ' },
+  { key: 'settings', label: '設定' },
 ];
+
+/** ヘッダーに表示する画面（＝ホーム配下ではない画面） */
+export const HEADER_KEYS: TabKey[] = TABS.map((tab) => tab.key);
 
 /** ヘッダーに表示しない（ホーム配下の）画面名 */
 export const TAB_LABEL: Record<TabKey, string> = {
-  home: 'ホーム',
+  home: 'ホーム（月次バックアップ）',
+  monitor: '観測データ',
   devices: '機器管理',
+  data: '保存データ',
+  settings: '設定',
   history: '取得履歴',
-  diagnosis: '診断',
+  diagnosis: '接続診断',
   csv: '月次CSV出力',
   monthly: '月次データ取得',
   archive: '月次アーカイブ',
   test: '接続テスト（詳細診断）',
-  box: 'BOX',
+  box: '設定',
 };
 
 export function Tabs({ active, onChange }: { active: TabKey; onChange: (tab: TabKey) => void }) {
-  const onHomeChild = active !== 'home' && !TABS.some((tab) => tab.key === active);
+  const onHomeChild = !HEADER_KEYS.includes(active);
   return (
-    <nav className="-mx-1 flex items-center gap-0.5 overflow-x-auto">
+    <nav className="-mx-1 flex items-center gap-0.5 overflow-x-auto" aria-label="メインメニュー">
       {TABS.map((tab) => {
         const isActive = tab.key === active || (onHomeChild && tab.key === 'home');
         return (
@@ -39,7 +58,7 @@ export function Tabs({ active, onChange }: { active: TabKey; onChange: (tab: Tab
             type="button"
             onClick={() => onChange(tab.key)}
             aria-current={tab.key === active ? 'page' : undefined}
-            className={`shrink-0 border-b-2 px-3 py-2 text-[12.5px] font-semibold transition ${
+            className={`shrink-0 border-b-2 px-3.5 py-2 text-[13px] font-semibold transition ${
               tab.key === active
                 ? 'border-accent text-accent'
                 : isActive

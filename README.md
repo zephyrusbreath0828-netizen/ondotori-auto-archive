@@ -182,6 +182,7 @@ npm run build             # 型チェック + 本番ビルド（dist/）
 | v1.1.1 | WebStorage 登録機器一覧・稼働状態、8チャンネル対応 |
 | v1.1.2〜v1.1.5 | 取得処理・画面の修正（安定性・モバイル表示） |
 | v1.2.0 | Box OAuth 2.0 連携（PKCE・AES-256-GCM・Upstash Redis・フォルダ選択・テストCSV検証）／単一関数構成（api/index.ts） |
+| v1.5.0 | ホーム画面を「月次バックアップ」に再設計（3ステップ・実行結果・自動回収の状態・過去の実行履歴）／ヘッダーを ホーム・機器管理・保存データ・設定 に整理／保存データ画面（バックアップCSV・Excel解析）／設定画面（Box設定・自動回収設定・詳細設定） |
 | v1.4.0 | 原本CSVの長期保全（`グループ名_機器名_yyyymmdd.csv`）・月次CSV生成・解析用Excel（先頭「解析用」シートの日別最高/最低/平均＋年月別シート）・Boxへの保存/更新/検証・BOX画面「解析用Excel」 |
 | v1.3.0 | UI再構成（ホームを観測データ中心に／ヘッダーメニューに BOX を追加／Box接続・バックアップ管理を BOX 画面へ集約）＋ Supabase を使わない日次自動バックアップ（Box へ直接保存・重複排除・訂正履歴・取得漏れ補完・保存後検証・Vercel Cron・バックアップ履歴） |
 
@@ -199,3 +200,16 @@ npm run build             # 型チェック + 本番ビルド（dist/）
 | POST | `/api/analysis/update-policy` | 既存Excelの更新の有効／無効（検証済みExcelがあるときだけ有効化できる） |
 
 解析用Excel: 先頭シート「解析用」（対象年の全日付 × 測定項目ごとの 最高・最低・平均）、続いて年月別シート `yyyymm`（A列 観測日時、B列以降 測定項目ごとの列）。欠測は空欄（0にしない）、エラー値（E0〜E3など）は文字列のまま残し集計から除外。1シート 1,048,575 行を超える月は別ファイルに分割する。
+
+
+## v1.5.0 で追加した API（すべて `api/index.ts` の内部ルーター経由・Serverless Functions は増えない）
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| GET | `/api/monthly-backup/status` | ホームの月次バックアップ状態（最新の実行結果・実行履歴・Box接続・自動回収は `/api/backup/status`） |
+| POST | `/api/monthly-backup/run` | 月次バックアップ実行。`{year, month, serials}` で開始、`{jobId}` で続き、`{retryOf, serials?}` で要確認・失敗の機器だけ再実行。1回の呼び出しは時間予算（既定45秒・`MONTHLY_BACKUP_BUDGET_MS`）で区切り、進捗を Upstash に保存する |
+| GET | `/api/data/files` | 保存データ一覧（日次原本CSV・月次CSV。状態に記録があるものだけ） |
+| GET | `/api/data/file` | 保存済みCSVのダウンロード（`kind=daily\|monthly&fileId=…`。読み取りのみ） |
+| GET | `/api/data/preview` | 保存済みCSVの内容確認（先頭20行） |
+
+処理は既存の `processDay`（取得・照合・重複検出・不足補完・原本CSVの保存・再取得照合）と `buildMonthly`（月次CSVの生成・保存・再取得照合）をそのまま呼び出しており、同じ処理を二重実装していない。

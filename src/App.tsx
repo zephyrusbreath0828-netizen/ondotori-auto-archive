@@ -5,19 +5,21 @@ import { Brand } from './components/Brand';
 import { APP_VERSION, MobileHeader } from './components/mobile/MobileHeader';
 import { LoginGate } from './components/LoginGate';
 import { Notice } from './components/Notice';
-import { TAB_LABEL, Tabs, type TabKey } from './components/Tabs';
+import { HEADER_KEYS, TAB_LABEL, Tabs, type TabKey } from './components/Tabs';
 import { ArchiveView } from './views/ArchiveView';
 import { ConnectionTestView } from './views/ConnectionTestView';
+import { DataView } from './views/DataView';
 import { DevicesView } from './views/DevicesView';
 import { DiagnosisView } from './views/DiagnosisView';
 import { HistoryView } from './views/HistoryView';
-import { HomeView } from './views/HomeView';
-import { BoxView } from './views/BoxView';
+import { HomeView } from './views/MonthlyBackupHomeView';
+import { MonitorView } from './views/MonitorView';
 import { MonthlyCsvView } from './views/MonthlyCsvView';
 import { MonthlyView } from './views/MonthlyView';
+import { SettingsView } from './views/SettingsView';
 
 /** v1.2.0: Box OAuth のコールバック戻り先（/?tab=box&box=...）から画面を開く */
-const TAB_KEYS: TabKey[] = ['home', 'diagnosis', 'test', 'csv', 'monthly', 'archive', 'devices', 'history', 'box'];
+const TAB_KEYS: TabKey[] = ['home', 'monitor', 'diagnosis', 'test', 'csv', 'monthly', 'archive', 'devices', 'history', 'box', 'data', 'settings'];
 function initialTabFromUrl(): TabKey {
   try {
     const value = new URLSearchParams(window.location.search).get('tab');
@@ -35,18 +37,15 @@ function toErrorPayload(error: unknown): ApiErrorPayload {
   return { kind: 'network', message: error instanceof Error ? error.message : '不明なエラーが発生しました。' };
 }
 
-/** v1.3.0: ヘッダーに出す4画面（ホーム / 機器管理 / 取得履歴 / BOX）。それ以外はホーム配下の画面として扱う */
-const HEADER_TABS: TabKey[] = ['home', 'devices', 'history', 'box'];
-
 export default function App() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>(initialTabFromUrl);
-  /** ホーム画面の操作パネルから引き継ぐシリアル番号（複数可） */
-  const [csvSerials, setCsvSerials] = useState<string[] | null>(null);
   /** ホーム画面の選択状態（画面を移動しても維持する） */
   const [homeSelection, setHomeSelection] = useState<string[]>([]);
-  /** ホームから「月次データ取得」へ引き継ぐシリアル番号 */
+  /** 観測データ画面の操作パネルから引き継ぐシリアル番号（複数可） */
+  const [csvSerials, setCsvSerials] = useState<string[] | null>(null);
+  /** 観測データ画面から「月次データ取得」へ引き継ぐシリアル番号 */
   const [monthlySerials, setMonthlySerials] = useState<string[] | null>(null);
 
   const loadSession = useCallback(async () => {
@@ -118,7 +117,7 @@ export default function App() {
     !session.env.loginPass ? 'ONDOTORI_LOGIN_PASS' : null,
   ].filter((item): item is string => Boolean(item));
   const setup = session.setup;
-  const onHomeChild = !HEADER_TABS.includes(tab);
+  const onHomeChild = !HEADER_KEYS.includes(tab);
 
   return (
     <div className="min-h-screen pb-14">
@@ -136,16 +135,6 @@ export default function App() {
             <Tabs active={tab} onChange={setTab} />
           </div>
           <div className="order-2 flex items-center gap-3 sm:order-3">
-            <span
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] md:inline-flex ${
-                missingEnv.length === 0
-                  ? 'border-ok/25 bg-ok/[0.06] text-ok'
-                  : 'border-warn/30 bg-warn/[0.07] text-warn'
-              }`}
-            >
-              <span className={`h-1 w-1 rounded-full ${missingEnv.length === 0 ? 'bg-ok' : 'bg-warn'}`} />
-              {missingEnv.length === 0 ? 'Ready' : 'Setup'}
-            </span>
             <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-mute sm:inline">
               {APP_VERSION}
             </span>
@@ -166,7 +155,7 @@ export default function App() {
           </div>
         )}
 
-        {(missingEnv.length > 0 || envProblems.length > 0) && (
+        {missingEnv.length > 0 && tab !== 'home' && (
           <div className="mb-4">
             <Notice tone="warning" title="T&D API の認証情報が不足しています" meta={missingEnv}>
               <p>
@@ -190,6 +179,33 @@ export default function App() {
 
         {tab === 'home' && (
           <HomeView
+            onNavigate={setTab}
+            selectedIds={homeSelection}
+            onSelectionChange={setHomeSelection}
+            missingEnv={missingEnv}
+          />
+        )}
+        {tab === 'data' && <DataView onNavigate={setTab} />}
+        {tab === 'settings' && (
+          <SettingsView
+            onNavigate={setTab}
+            configured={session.configured}
+            missingEnv={missingEnv}
+            envProblems={envProblems}
+            setup={setup}
+          />
+        )}
+        {tab === 'box' && (
+          <SettingsView
+            onNavigate={setTab}
+            configured={session.configured}
+            missingEnv={missingEnv}
+            envProblems={envProblems}
+            setup={setup}
+          />
+        )}
+        {tab === 'monitor' && (
+          <MonitorView
             onNavigate={setTab}
             selectedIds={homeSelection}
             onSelectionChange={setHomeSelection}
@@ -218,10 +234,9 @@ export default function App() {
         {tab === 'devices' && <DevicesView supabaseReady={Boolean(setup?.supabase)} />}
         {tab === 'history' && <HistoryView />}
         {tab === 'test' && <ConnectionTestView onNavigate={setTab} />}
-        {tab === 'box' && <BoxView />}
 
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10.5px] text-ink-mute">
-          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（v1.4.0）です。</p>
+          <p>データ提供: ティアンドデイ おんどとり WebStorage 公開API。本アプリは社内利用（{APP_VERSION}）です。</p>
           <p className="font-mono uppercase tracking-[0.14em]">server-side proxy · no api key in browser</p>
         </footer>
       </main>

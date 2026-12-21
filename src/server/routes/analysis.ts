@@ -128,7 +128,7 @@ export interface AnalysisHistoryEntry {
   files: AnalysisHistoryFile[];
 }
 
-interface AnalysisState {
+export interface AnalysisState {
   version: 1;
   excelFolder: { id: string; name: string } | null;
   excelUpdateEnabled: boolean;
@@ -138,17 +138,17 @@ interface AnalysisState {
   updatedAt: number;
 }
 
-interface AnalysisContext {
+export interface AnalysisContext {
   env: BoxEnv;
   store: TokenStore;
   key: Buffer;
 }
 
-interface FolderFileCache {
+export interface FolderFileCache {
   files: BoxFileEntry[] | null;
 }
 
-interface MonthResult {
+export interface MonthResult {
   yyyymm: string;
   month: string;
   status: 'ok' | 'unchanged' | 'skipped' | 'failed' | 'verify_failed';
@@ -290,7 +290,7 @@ function defaultAnalysisState(): AnalysisState {
   return { version: 1, excelFolder: null, excelUpdateEnabled: false, monthly: {}, excel: {}, history: [], updatedAt: Date.now() };
 }
 
-async function readAnalysisState(ctx: AnalysisContext): Promise<AnalysisState> {
+export async function readAnalysisState(ctx: AnalysisContext): Promise<AnalysisState> {
   const raw = await ctx.store.get(ANALYSIS_STATE_KEY);
   if (!raw) return defaultAnalysisState();
   try {
@@ -308,12 +308,12 @@ async function readAnalysisState(ctx: AnalysisContext): Promise<AnalysisState> {
   }
 }
 
-async function writeAnalysisState(ctx: AnalysisContext, state: AnalysisState): Promise<void> {
+export async function writeAnalysisState(ctx: AnalysisContext, state: AnalysisState): Promise<void> {
   state.updatedAt = Date.now();
   await ctx.store.set(ANALYSIS_STATE_KEY, encryptJson(state, ctx.key, AAD_ANALYSIS));
 }
 
-function pushHistory(state: AnalysisState, entry: AnalysisHistoryEntry): void {
+export function pushHistory(state: AnalysisState, entry: AnalysisHistoryEntry): void {
   state.history = [...state.history, entry].slice(-MAX_HISTORY);
 }
 
@@ -378,7 +378,7 @@ async function readyFolder(res: VercelResponse, ctx: AnalysisContext): Promise<{
 
 /* ================================ 機器名・グループ名 ================================ */
 
-interface DeviceIdentity {
+export interface DeviceIdentity {
   serial: string;
   name: string;
   groupName: string;
@@ -395,7 +395,7 @@ interface WsCurrentResponse {
   devices?: Array<{ serial?: string; name?: string; group?: { name?: string } }>;
 }
 
-async function loadIdentities(
+export async function loadIdentities(
   ctx: AnalysisContext,
   creds: { apiKey: string; loginId: string; loginPass: string } | null,
 ): Promise<IdentitySet> {
@@ -514,14 +514,16 @@ function buildMonthlyCsv(rows: string[][]): string {
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
 
-async function buildMonthly(
+export async function buildMonthly(
   ctx: AnalysisContext,
   folderId: string,
   ident: DeviceIdentity,
   yyyymm: string,
   prev: MonthlyRef | null,
   cache: FolderFileCache,
+  onStage?: (stage: 'generate' | 'save' | 'verify') => Promise<void> | void,
 ): Promise<{ result: MonthResult; ref: MonthlyRef | null }> {
+  await onStage?.('generate');
   const year = Number(yyyymm.slice(0, 4));
   const month = Number(yyyymm.slice(4, 6));
   const monthLabel = `${year}-${pad2(month)}`;
@@ -630,6 +632,7 @@ async function buildMonthly(
     }
   }
 
+  await onStage?.('save');
   let uploaded: { id: string; sha1: string };
   try {
     if (existingId) {
@@ -664,6 +667,7 @@ async function buildMonthly(
     };
   }
 
+  await onStage?.('verify');
   // 保存後に再取得して照合する
   let verified = false;
   let verifyError: string | null = null;
@@ -722,6 +726,31 @@ async function buildMonthly(
     },
     ref,
   };
+}
+
+/** v1.5.0: ホームの「月次バックアップ」から月次CSVを生成したときの記録（analysisMonthly と同じ形式で状態へ保存） */
+export async function recordMonthlyResult(
+  ctx: AnalysisContext,
+  ident: DeviceIdentity,
+  built: { result: MonthResult; ref: MonthlyRef | null },
+): Promise<void> {
+  await withLock(ctx.store, LOCK_NAME, async () => {
+    const cur = await readAnalysisState(ctx);
+    cur.monthly[ident.serial] = cur.monthly[ident.serial] ?? {};
+    if (built.ref) cur.monthly[ident.serial][built.ref.yyyymm] = built.ref;
+    const r = built.result;
+    pushHistory(cur, {
+      at: Date.now(),
+      kind: 'monthly',
+      serial: ident.serial,
+      name: ident.name,
+      period: r.month,
+      status: r.status === 'ok' || r.status === 'unchanged' ? 'success' : r.status === 'skipped' ? 'partial' : 'failed',
+      message: r.message,
+      files: r.fileId ? [{ fileName: r.fileName, fileId: r.fileId, rows: r.rows, verified: r.verified }] : [],
+    });
+    await writeAnalysisState(ctx, cur);
+  });
 }
 
 /* ================================ 解析用Excelのモデル ================================ */

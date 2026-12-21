@@ -243,7 +243,7 @@ interface HistoryChange {
   newFetchedAt: string;
 }
 
-interface BackupContext {
+export interface BackupContext {
   env: BoxEnv;
   store: TokenStore;
   key: Buffer;
@@ -309,7 +309,7 @@ function csvCell(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-function parseCsv(text: string): string[][] {
+export function parseCsv(text: string): string[][] {
   const clean = text.replace(/^\uFEFF/, '');
   const rows: string[][] = [];
   let row: string[] = [];
@@ -416,7 +416,7 @@ async function fetchDeviceDirectory(
   }
 }
 
-function errorInfo(error: unknown): { code: string; message: string } {
+export function errorInfo(error: unknown): { code: string; message: string } {
   if (error instanceof BoxApiError) return { code: `box_${error.code}`, message: error.message };
   if (error instanceof WebStorageError) return { code: `webstorage_${error.kind}`, message: error.message };
   if (error instanceof StoreError) return { code: error.code, message: error.message };
@@ -477,7 +477,7 @@ function emptyDeviceState(serial: string, name: string, intervalHours: number): 
   };
 }
 
-async function readSettings(
+export async function readSettings(
   env: BoxEnv,
   store: TokenStore,
   key: Buffer,
@@ -500,7 +500,7 @@ async function writeSettings(env: BoxEnv, store: TokenStore, key: Buffer, settin
   await store.set(SETTINGS_KEY, encryptJson(settings, key, AAD_SETTINGS));
 }
 
-async function readState(env: BoxEnv, store: TokenStore, key: Buffer): Promise<BackupState> {
+export async function readState(env: BoxEnv, store: TokenStore, key: Buffer): Promise<BackupState> {
   const raw = await store.get(STATE_KEY);
   if (!raw) return defaultState();
   try {
@@ -517,6 +517,19 @@ async function writeState(env: BoxEnv, store: TokenStore, key: Buffer, state: Ba
   void env;
   state.updatedAt = Date.now();
   await store.set(STATE_KEY, encryptJson(state, key, AAD_STATE));
+}
+
+/** v1.5.0: ホームの月次バックアップが保存・検証した日次CSVを、自動バックアップと同じ「最近のファイル」へ記録する */
+export async function recordRecentDailyFile(ctx: BackupContext, entry: RecentFileRef): Promise<void> {
+  await withLock(ctx.store, STATE_LOCK_NAME, async () => {
+    const state = await readState(ctx.env, ctx.store, ctx.key);
+    state.recentFiles = [
+      ...state.recentFiles.filter((f) => !(f.serial === entry.serial && f.date === entry.date)),
+      entry,
+    ].slice(-MAX_RECENT_FILES);
+    state.updatedAt = Date.now();
+    await writeState(ctx.env, ctx.store, ctx.key, state);
+  });
 }
 
 async function persistState(ctx: BackupContext, state: BackupState): Promise<void> {
@@ -555,7 +568,7 @@ interface WsDataResponse {
   data?: Array<Record<string, string | undefined>>;
 }
 
-interface ApiDayData {
+export interface ApiDayData {
   name: string;
   model: string;
   channels: Array<{ name: string; unit: string }>;
@@ -572,7 +585,7 @@ async function pace(): Promise<void> {
 }
 
 /** 1日（JST の 00:00〜23:59:59）分の観測データを取得する。65,535件を超える場合は古い方向へ分割。 */
-async function fetchDay(
+export async function fetchDay(
   creds: { apiKey: string; loginId: string; loginPass: string },
   serial: string,
   fromSec: number,
@@ -639,7 +652,7 @@ async function fetchDay(
 
 /* ================================ Box ファイル操作 ================================ */
 
-interface FolderFileCache {
+export interface FolderFileCache {
   files: BoxFileEntry[] | null;
 }
 
@@ -724,7 +737,7 @@ async function verifyStoredFile(
 
 /* ================================ 1日分の処理 ================================ */
 
-interface DayOutcome {
+export interface DayOutcome {
   index: DayIndex;
   added: number;
   corrected: number;
@@ -734,7 +747,7 @@ interface DayOutcome {
   message: string;
 }
 
-async function processDay(
+export async function processDay(
   ctx: BackupContext,
   folderId: string,
   target: BackupTargetDevice,
@@ -1448,7 +1461,7 @@ interface StoreResolution {
   problems: string[];
 }
 
-function resolveStore(): StoreResolution {
+export function resolveStore(): StoreResolution {
   const env = boxEnv();
   const { store, localFile } = resolveTokenStore();
   const status = boxConfigStatus(env, store !== null, localFile);
@@ -1464,7 +1477,7 @@ function resolveStore(): StoreResolution {
   };
 }
 
-function readyContext(res: VercelResponse): BackupContext | null {
+export function readyContext(res: VercelResponse): BackupContext | null {
   const r = resolveStore();
   if (!r.configured || !r.store || !r.key) {
     fail(res, 503, {
@@ -1478,7 +1491,7 @@ function readyContext(res: VercelResponse): BackupContext | null {
 }
 
 /** Box に接続済みで保存先フォルダが選ばれていることを確認する（勝手にフォルダを変えない） */
-async function readyFolder(res: VercelResponse, ctx: BackupContext): Promise<{ id: string; name: string } | null> {
+export async function readyFolder(res: VercelResponse, ctx: BackupContext): Promise<{ id: string; name: string } | null> {
   try {
     const { record } = await readConnection(ctx.env, ctx.store);
     if (!record || !record.tokens) {

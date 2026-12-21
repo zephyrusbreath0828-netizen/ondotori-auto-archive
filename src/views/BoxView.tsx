@@ -70,7 +70,13 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function BoxView() {
+export function BoxView({
+  embedded = false,
+  onStatus,
+}: {
+  embedded?: boolean;
+  onStatus?: (status: BoxStatusResponse) => void;
+} = {}) {
   const [status, setStatus] = useState<BoxStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -93,6 +99,7 @@ export function BoxView() {
     try {
       const data = await api.boxStatus();
       setStatus(data);
+      onStatus?.(data);
       setLoadError(null);
       try {
         const backup = await api.backupStatus();
@@ -324,16 +331,18 @@ export function BoxView() {
 
   return (
     <div className="space-y-4 pb-8 md:space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="text-[20px] font-bold leading-tight tracking-tightest text-ink md:text-[22px]">BOX</h1>
+      {!embedded && (
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h1 className="text-[20px] font-bold leading-tight tracking-tightest text-ink md:text-[22px]">BOX</h1>
           <p className="mt-1 max-w-[760px] text-[12px] leading-relaxed text-ink-mute">
             Box の接続状態、バックアップ先フォルダ、接続テスト（テストCSVの保存・検証）、バックアップ実行（手動・日次自動）、バックアップ履歴をこの画面にまとめています。日次バックアップは Supabase を使わず Box へ直接保存し、初期状態は無効です。
             トークンはサーバー側で暗号化して保存し、この画面には表示しません。
           </p>
         </div>
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.3.0</span>
-      </div>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">v1.5.0</span>
+        </div>
+      )}
 
       {notice && <Notice tone={notice.tone} title={notice.text} />}
       {actionError && (
@@ -758,11 +767,14 @@ export function BoxView() {
         </div>
       </section>
 
-      {/* 04 自動バックアップ（v1.3.0） */}
-      <AutoBackupSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
-
-      {/* 06 解析用Excel（v1.4.0） */}
-      <AnalysisExcelSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
+      {!embedded && (
+        <>
+          {/* 04 自動バックアップ（v1.3.0） */}
+          <AutoBackupSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
+          {/* 06 解析用Excel（v1.4.0） */}
+          <AnalysisExcelSection boxConnected={connection?.state === 'connected'} folder={selectedFolder} />
+        </>
+      )}
     </div>
   );
 }
@@ -793,7 +805,7 @@ function timeText(ms: number | null | undefined): string {
   return ms ? formatEpochJst(ms) : '—';
 }
 
-function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
+export function AutoBackupSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
   const [data, setData] = useState<BackupStatusResponse | null>(null);
   const [registered, setRegistered] = useState<Array<{ serial: string; name: string; groupName?: string }>>([]);
   const [targets, setTargets] = useState<TargetDraft[]>([]);
@@ -1342,7 +1354,7 @@ const ANALYSIS_BTN_PRIMARY =
 const ANALYSIS_BTN_SECONDARY =
   'rounded-md border border-line bg-white px-3 py-1.5 text-[12px] font-semibold text-ink hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-40';
 
-function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
+export function AnalysisExcelSection({ boxConnected, folder }: { boxConnected: boolean; folder: BoxFolderRef | null }) {
   const nowYear = new Date().getFullYear();
   const [data, setData] = useState<AnalysisStatusResponse | null>(null);
   const [serial, setSerial] = useState('');

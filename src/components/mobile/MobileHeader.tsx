@@ -31,7 +31,7 @@ const PARENT: Partial<Record<TabKey, TabKey>> = {
   monitor: 'devices',
 };
 
-export const APP_VERSION = 'v1.6.1';
+export const APP_VERSION = 'v1.7.0';
 
 export function MobileHeader({
   tab,

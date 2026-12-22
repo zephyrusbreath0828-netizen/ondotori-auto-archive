@@ -31,6 +31,10 @@ import {
 import { downloadBlob } from '../lib/zip';
 import { Notice } from '../components/Notice';
 import { SupabaseDevices } from '../components/SupabaseDevices';
+import { Rtr500BaseTab } from '../components/Rtr500BaseTab';
+import { Rtr500ImportTab } from '../components/Rtr500ImportTab';
+import { Rtr500DiagnosisPanel } from '../components/Rtr500DiagnosisPanel';
+import { judgeRtr500Route, methodLabel, type Rtr500UnitsResponse } from '../lib/rtr500';
 
 const REFRESH_COOLDOWN_MS = 20_000;
 const STATUS_BATCH = 10;
@@ -46,6 +50,8 @@ interface FormState {
   location: string;
   channelLabels: string[];
   parents: ParentLink[];
+  /** v1.7.0: 親機設定で選んでいる親機（親機管理のID）。'' = 未設定 / '__keep__' = 既存の関連付けを維持 */
+  baseId: string;
   intervalChoice: string;
   customInterval: string;
   enabled: boolean;
@@ -61,6 +67,7 @@ const EMPTY_FORM: FormState = {
   location: '',
   channelLabels: defaultChannelsFor(DEFAULT_MODEL).map((channel) => channel.label),
   parents: [],
+  baseId: '',
   intervalChoice: '',
   customInterval: '10',
   enabled: true,
@@ -68,12 +75,17 @@ const EMPTY_FORM: FormState = {
   note: '',
 };
 
+const TAB_ITEMS: Array<{ key: 'list' | 'bases' | 'import'; label: string; description: string }> = [
+  { key: 'list', label: '① 機器一覧', description: '子機の一覧・編集・取得診断・バックアップ対象の切り替え' },
+  { key: 'bases', label: '② 親機管理', description: 'データを受け取る親機（RTR500BW など）を登録・編集' },
+  { key: 'import', label: '③ 一括登録', description: 'CSVから親機・子機をまとめて登録（プレビュー確認つき）' },
+];
+
 export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean }) {
   const [devices, setDevices] = useState<MonthlyDevice[]>([]);
   const [statusMap, setStatusMap] = useState<Record<string, DeviceStatusItem>>({});
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [parentPick, setParentPick] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,18 +93,33 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   const lastRefreshRef = useRef(0);
   /** モバイル版: 編集フォームをモーダル（画面下部）で開いているか */
   const [mobileFormOpen, setMobileFormOpen] = useState(false);
+  /* v1.7.0: 3つのタブ（機器一覧／親機管理／一括登録）と、親機・子機の関連付け（Upstash Redis） */
+  const [tab, setTab] = useState<'list' | 'bases' | 'import'>('list');
+  const [units, setUnits] = useState<Rtr500UnitsResponse | null>(null);
+  const [unitsError, setUnitsError] = useState<string | null>(null);
+  const [diagDevice, setDiagDevice] = useState<MonthlyDevice | null>(null);
+
+  const loadUnits = async () => {
+    try {
+      const result = await api.rtr500Units();
+      setUnits(result);
+      setUnitsError(null);
+    } catch (caught) {
+      setUnitsError(caught instanceof Error ? caught.message : '親機情報を読み込めませんでした。');
+    }
+  };
 
   useEffect(() => {
     setDevices(loadDevices());
     const cache = loadStatusCache();
     setStatusMap(cache.items);
     setCheckedAt(cache.checkedAt);
+    void loadUnits();
   }, []);
 
   const editing = form.id !== '';
   const formModel = findModel(form.model);
   const formRole = formModel?.role ?? 'logger';
-  const baseDevices = devices.filter((device) => device.role === 'base' && device.serialNumber !== form.serialNumber);
 
   const persist = (next: MonthlyDevice[]) => {
     setDevices(next);
@@ -112,6 +139,9 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
   const beginEdit = (device: MonthlyDevice) => {
     const interval = device.intervalMinutes;
     const isPreset = interval !== null && INTERVAL_OPTIONS.includes(interval);
+    // v1.7.0: 現在の関連付けが親機管理に登録済みなら、その親機を選んだ状態で開く
+    const parentSerial = device.parents[0]?.serial ?? '';
+    const matchedBase = (units?.bases ?? []).find((item) => item.serial === parentSerial);
     setForm({
       id: device.id,
       deviceName: device.deviceName,
@@ -120,13 +150,13 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       location: device.location,
       channelLabels: device.channels.map((channel) => channel.label),
       parents: device.parents,
+      baseId: matchedBase ? matchedBase.id : device.parents.length > 0 ? '__keep__' : '',
       intervalChoice: interval === null ? '' : isPreset ? String(interval) : 'custom',
       customInterval: interval === null ? '10' : String(interval),
       enabled: device.enabled,
       visibleByDefault: device.visibleByDefault !== false,
       note: device.note,
     });
-    setParentPick('');
     setFormError(null);
     if (isNarrowLayout()) setMobileFormOpen(true);
   };
@@ -140,22 +170,14 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     });
   };
 
-  const addParent = () => {
-    const parent = devices.find((device) => device.id === parentPick);
-    if (!parent) return;
-    if (form.parents.some((item) => item.serial === parent.serialNumber)) {
-      setFormError('同じ親機が既に追加されています。');
-      return;
-    }
-    setForm({
-      ...form,
-      parents: [...form.parents, { serial: parent.serialNumber, model: parent.model }],
-    });
-    setParentPick('');
-    setFormError(null);
-  };
-
-  const save = () => {
+  const save = async () => {
+    // 親機設定: 選んだ親機（親機管理）を関連付けとして保存する。既存の関連付けを維持する場合はそのまま
+    const selectedBase = (units?.bases ?? []).find((item) => item.id === form.baseId) ?? null;
+    const parents: ParentLink[] = selectedBase
+      ? [{ serial: selectedBase.serial, model: selectedBase.model }]
+      : form.baseId === '__keep__'
+        ? form.parents
+        : [];
     const intervalMinutes =
       form.intervalChoice === ''
         ? null
@@ -170,7 +192,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       model: form.model,
       location: form.location,
       channelLabels: form.channelLabels,
-      parents: form.parents,
+      parents,
       intervalMinutes,
       enabled: form.enabled,
       visibleByDefault: form.visibleByDefault,
@@ -191,6 +213,29 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     setForm(EMPTY_FORM);
     setFormError(null);
     setMobileFormOpen(false);
+
+    // 子機の親機設定をサーバー（Upstash Redis）にも保存する。変更しても既存データ・Boxのファイルは変更しない
+    if (result.device.role !== 'base' && units) {
+      const existingLink = units.links.find((item) => item.serial === result.device.serialNumber) ?? null;
+      const needCall = Boolean(selectedBase) || Boolean(existingLink && existingLink.baseSerial);
+      if (needCall) {
+        try {
+          const linked = await api.rtr500SetLink({
+            serial: result.device.serialNumber,
+            baseSerial: selectedBase?.serial ?? '',
+            childModel: result.device.model,
+          });
+          setUnits(linked.units);
+        } catch (caught) {
+          setInfo(
+            `機器は保存しましたが、親機設定をサーバーへ保存できませんでした（${
+              caught instanceof Error ? caught.message : '不明なエラー'
+            }）。`,
+          );
+          return;
+        }
+      }
+    }
     setInfo(editing ? '機器情報を更新しました。' : '機器を追加しました。');
   };
 
@@ -284,6 +329,21 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
     setError(null);
   };
 
+  /** 画面表示用: 子機の親機・API対応状況（サーバーと同じ判定関数を使う） */
+  const rtr500Info = (device: MonthlyDevice) => {
+    const link = (units?.links ?? []).find((item) => item.serial === device.serialNumber) ?? null;
+    const baseSerial = link?.baseSerial || device.parents[0]?.serial || '';
+    const base = (units?.bases ?? []).find((item) => item.serial === baseSerial) ?? null;
+    const judgement = judgeRtr500Route({
+      childModel: device.model,
+      baseSerial: baseSerial || null,
+      baseModel: base?.model ?? device.parents[0]?.model ?? null,
+      method: base?.method ?? 'unknown',
+      baseRegistered: baseSerial ? Boolean(base) : undefined,
+    });
+    return { base, baseSerial, judgement };
+  };
+
   const nowSeconds = Math.floor(Date.now() / 1000);
   const enabledCount = devices.filter((device) => device.enabled).length;
   const hiddenCount = devices.filter((device) => !isDefaultVisible(device)).length;
@@ -293,11 +353,50 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       <div>
         <h1 className="text-[22px] font-bold leading-tight tracking-tightest text-ink">機器管理</h1>
         <p className="mt-1 text-[12px] text-ink-mute">
-          TR7・RTR500B・RTR-500 シリーズの機器を、月次CSV出力の選択候補として管理します。
-          シリアル番号が8文字の識別子で、同じシリアル番号は1台として扱います（親機の関連付けは複数保持できます）。
+          順番に進めてください：<strong>① 親機を登録</strong> → <strong>② 子機を編集して親機を関連付け</strong> →
+          <strong>③ 取得診断</strong> → <strong>④ ホームで月次バックアップ</strong>。
+          シリアル番号は8文字の識別子で、同じシリアル番号は1台として扱います。
         </p>
       </div>
 
+      <div className="flex gap-1 overflow-x-auto border-b border-line" role="tablist" aria-label="機器管理のタブ">
+        {TAB_ITEMS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            onClick={() => setTab(item.key)}
+            className={`-mb-px shrink-0 border-b-2 px-3 py-2 text-left ${
+              tab === item.key ? 'border-accent text-ink' : 'border-transparent text-ink-mute hover:text-ink'
+            }`}
+          >
+            <span className="block text-[13px] font-bold">{item.label}</span>
+            <span className="block text-[10.5px] leading-snug">{item.description}</span>
+          </button>
+        ))}
+      </div>
+
+      {unitsError && (
+        <Notice tone="info" title="親機情報を読み込めませんでした">
+          {unitsError}（機器一覧の閲覧・編集はそのまま使えます）
+        </Notice>
+      )}
+
+      {diagDevice && (
+        <Rtr500DiagnosisPanel device={diagDevice} units={units} onClose={() => setDiagDevice(null)} />
+      )}
+
+      {tab === 'bases' && (
+        <Rtr500BaseTab units={units} error={unitsError} onReload={() => void loadUnits()} onUnits={setUnits} />
+      )}
+
+      {tab === 'import' && (
+        <Rtr500ImportTab devices={devices} units={units} onDevices={persist} onUnits={setUnits} />
+      )}
+
+      {tab === 'list' && (
+        <>
       <Notice tone="info" title="保存場所と保存範囲（データベース不使用）">
         この一覧は<strong>このブラウザの localStorage</strong>（キー <code className="font-mono">ondotori.monthlyDevices.v3</code>
         ）にだけ保存されます。サーバー・データベースには保存されず、
@@ -384,7 +483,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
             className="space-y-3.5 px-5 py-4"
             onSubmit={(event) => {
               event.preventDefault();
-              save();
+              void save();
             }}
           >
             <div>
@@ -480,45 +579,84 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
 
             {formRole !== 'base' && (
               <div>
-                <span className="label">親機との関連付け（複数可）</span>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    className="input flex-1 px-2"
-                    value={parentPick}
-                    onChange={(event) => setParentPick(event.target.value)}
-                    aria-label="親機を選ぶ"
-                  >
-                    <option value="">{baseDevices.length === 0 ? '登録済みの親機がありません' : '親機を選択'}</option>
-                    {baseDevices.map((device) => (
-                      <option key={device.id} value={device.id}>
-                        {device.deviceName}（{device.model}／{device.serialNumber}）
-                      </option>
-                    ))}
-                  </select>
-                  <button type="button" className="btn-secondary h-9 px-3 text-[12px]" onClick={addParent} disabled={!parentPick}>
-                    追加
-                  </button>
-                </div>
-                {form.parents.length > 0 ? (
-                  <ul className="mt-2 flex flex-wrap gap-1.5">
-                    {form.parents.map((parent) => (
-                      <li key={parent.serial} className="flex items-center gap-1.5 rounded border border-line px-2 py-1 text-[11.5px]">
-                        <span className="font-mono">{parent.serial}</span>
-                        <span className="text-ink-mute">{parent.model || '親機'}</span>
-                        <button
-                          type="button"
-                          className="text-ink-mute hover:text-err"
-                          aria-label={`親機 ${parent.serial} の関連付けを解除`}
-                          onClick={() => setForm({ ...form, parents: form.parents.filter((item) => item.serial !== parent.serial) })}
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                <span className="label">親機設定</span>
+                {units ? (
+                  <>
+                    <select
+                      className="input px-2"
+                      value={form.baseId}
+                      aria-label="所属する親機を選ぶ"
+                      onChange={(event) => setForm({ ...form, baseId: event.target.value })}
+                    >
+                      <option value="">未設定（親機を関連付けない）</option>
+                      {form.baseId === '__keep__' && form.parents.length > 0 && (
+                        <option value="__keep__">
+                          既存の関連付けを維持（{form.parents.map((parent) => parent.serial).join(' / ')}）
+                        </option>
+                      )}
+                      {(units.bases ?? []).map((base) => (
+                        <option key={base.id} value={base.id}>
+                          {base.name}（{base.model}／{base.serial}・{methodLabel(base.method)}）
+                        </option>
+                      ))}
+                    </select>
+                    {(() => {
+                      const picked = (units.bases ?? []).find((item) => item.id === form.baseId) ?? null;
+                      const kept = form.baseId === '__keep__';
+                      const baseSerial = picked?.serial ?? (kept ? form.parents[0]?.serial ?? '' : '');
+                      const baseModel = picked?.model ?? (kept ? form.parents[0]?.model ?? '' : '');
+                      const registered = (units.bases ?? []).find((item) => item.serial === baseSerial) ?? null;
+                      const judgement = judgeRtr500Route({
+                        childModel: form.model,
+                        baseSerial: baseSerial || null,
+                        baseModel: baseModel || null,
+                        method: picked?.method ?? registered?.method ?? 'unknown',
+                        baseRegistered: baseSerial ? Boolean(registered) : undefined,
+                      });
+                      return (
+                        <dl className="mt-2 grid grid-cols-[104px_1fr] gap-x-2 gap-y-1 text-[11px]">
+                          <dt className="text-ink-mute">親機シリアル番号</dt>
+                          <dd className="font-mono text-ink-soft">{baseSerial || '—'}</dd>
+                          <dt className="text-ink-mute">通信方式</dt>
+                          <dd className="text-ink-soft">
+                            {registered ? methodLabel(registered.method) : baseSerial ? '不明（親機が未登録）' : '—'}
+                          </dd>
+                          <dt className="text-ink-mute">API対応状況</dt>
+                          <dd>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10.5px] ${
+                                judgement.canFetch
+                                  ? 'border-line bg-white text-ink-soft'
+                                  : 'border-warn/30 bg-warn/[0.06] text-warn'
+                              }`}
+                            >
+                              {judgement.label}
+                            </span>
+                            {judgement.reason && (
+                              <p className="mt-0.5 text-[10px] leading-snug text-ink-mute">{judgement.reason}</p>
+                            )}
+                          </dd>
+                        </dl>
+                      );
+                    })()}
+                    <p className="mt-1 text-[10.5px] leading-relaxed text-ink-mute">
+                      親機は「② 親機管理」タブで登録したものから選べます。親機を変更しても、既存の観測データや
+                      バックアップ済みのファイルは変更しません（付け替え履歴は保持します）。
+                    </p>
+                    {(units.bases ?? []).length === 0 && (
+                      <p className="mt-1 text-[10.5px] text-warn">
+                        登録済みの親機がありません。「② 親機管理」タブで先に親機を登録してください。
+                      </p>
+                    )}
+                  </>
                 ) : (
-                  <p className="mt-1 text-[10.5px] text-ink-mute">
-                    未設定です。WebStorage の登録機器一覧を更新すると、APIの親機情報から自動で関連付けます。
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-mute">
+                    親機情報を読み込めていません。{unitsError ?? ''}
+                    <br />
+                    現在の関連付け：
+                    {form.parents.length > 0
+                      ? form.parents.map((parent) => `${parent.model || '親機'} ${parent.serial}`).join(' / ')
+                      : '未設定'}
                   </p>
                 )}
               </div>
@@ -613,6 +751,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
             {devices.map((device) => {
               const status = statusMap[device.serialNumber];
               const verdict = judgeHealth(device, status, nowSeconds);
+              const info = rtr500Info(device);
               return (
                 <article key={device.id} className="rounded-xl border border-line bg-white p-3">
                   <div className="flex items-start justify-between gap-2">
@@ -640,6 +779,24 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <dt className="shrink-0 text-ink-mute">グループ</dt>
                       <dd className="min-w-0 break-words text-ink-soft">{device.location || '—'}</dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <dt className="shrink-0 text-ink-mute">親機名</dt>
+                      <dd className="min-w-0 break-words text-ink-soft">
+                        {device.role === 'base'
+                          ? '—'
+                          : info.base
+                            ? `${info.base.name}（${info.base.serial}）`
+                            : info.baseSerial
+                              ? `未登録（${info.baseSerial}）`
+                              : '—'}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <dt className="shrink-0 text-ink-mute">API対応状況</dt>
+                      <dd className="min-w-0 break-words text-ink-soft">
+                        {device.role === 'base' ? '親機（データ取得なし）' : info.judgement.label}
+                      </dd>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <dt className="shrink-0 text-ink-mute">通常表示</dt>
@@ -686,6 +843,16 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                     >
                       {isDefaultVisible(device) ? '通常非表示に' : '通常表示に'}
                     </button>
+                    {device.role !== 'base' && (
+                      <button
+                        type="button"
+                        className="h-11 rounded-lg border border-line px-3 text-[12.5px] font-semibold text-ink"
+                        onClick={() => setDiagDevice(device)}
+                        disabled={busy}
+                      >
+                        取得診断
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="h-11 rounded-lg border border-line px-3 text-[12.5px] font-semibold text-ink-soft"
@@ -736,9 +903,11 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">型番</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">グループ</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">親機</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">親機名</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">測定項目</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">間隔</th>
-                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終更新</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">最終取得日時</th>
+                      <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">API対応状況</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通信状態</th>
                       <th className="px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">通常表示</th>
                       <th className="px-4 py-2 text-right text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-mute">操作</th>
@@ -748,6 +917,7 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                     {rows.map((device) => {
                       const status = statusMap[device.serialNumber];
                       const verdict = judgeHealth(device, status, nowSeconds);
+                      const info = rtr500Info(device);
                       return (
                         <tr key={device.id} className={`border-b border-line/60 last:border-0 align-top ${device.enabled ? '' : 'bg-paper/40'}`}>
                           <td className="px-4 py-2.5 text-[12.5px]">
@@ -769,6 +939,15 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                           <td className="px-3 py-2.5 font-mono text-[10.5px] text-ink-soft">
                             {device.parents.length === 0 ? '—' : device.parents.map((parent) => parent.serial).join(' / ')}
                           </td>
+                          <td className="px-3 py-2.5 text-[11.5px] text-ink-soft">
+                            {device.role === 'base'
+                              ? '—'
+                              : info.base
+                                ? `${info.base.name}（${info.base.serial}）`
+                                : info.baseSerial
+                                  ? `未登録（${info.baseSerial}）`
+                                  : '—'}
+                          </td>
                           <td className="px-3 py-2.5 text-[11px] text-ink-soft">
                             {device.role === 'base'
                               ? '—'
@@ -784,6 +963,21 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                                 記録 {status?.recordSupported === false ? '取得対象外' : statusTimeLabel(status?.recordAt ?? null)}
                               </span>
                             ) : null}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              title={info.judgement.reason}
+                              className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                                device.role === 'base' || info.judgement.canFetch
+                                  ? 'border-line bg-white text-ink-soft'
+                                  : 'border-warn/30 bg-warn/[0.06] text-warn'
+                              }`}
+                            >
+                              {device.role === 'base' ? '親機（データ取得なし）' : info.judgement.label}
+                            </span>
+                            {device.role !== 'base' && info.judgement.reason && (
+                              <p className="mt-0.5 max-w-[220px] text-[10px] leading-snug text-ink-mute">{info.judgement.reason}</p>
+                            )}
                           </td>
                           <td className="px-3 py-2.5">
                             <span title={verdict.reason} className={`rounded border px-1.5 py-0.5 text-[11px] ${HEALTH_TONE[verdict.health]}`}>
@@ -803,6 +997,17 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
                             </span>
                           </td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            {device.role !== 'base' && (
+                              <button
+                                type="button"
+                                className="btn-ghost h-7 px-2 text-[11.5px]"
+                                onClick={() => setDiagDevice(device)}
+                                disabled={busy}
+                                title="Boxへは保存せず、観測データを取得できるか確認します"
+                              >
+                                取得診断
+                              </button>
+                            )}
                             <button type="button" className="btn-ghost h-7 px-2 text-[11.5px]" onClick={() => beginEdit(device)} disabled={busy}>
                               編集
                             </button>
@@ -841,6 +1046,8 @@ export function DevicesView({ supabaseReady = false }: { supabaseReady?: boolean
       </div>
 
       <SupabaseDevices enabled={supabaseReady} />
+        </>
+      )}
     </div>
   );
 }

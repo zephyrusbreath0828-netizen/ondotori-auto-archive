@@ -93,6 +93,14 @@ import type {
   MonthlyBackupJobView,
   MonthlyBackupStatusResponse,
 } from '../types';
+import type {
+  Rtr500ApiStatus,
+  Rtr500DiagnosisResponse,
+  Rtr500ImportResponse,
+  Rtr500ImportRow,
+  Rtr500Method,
+  Rtr500UnitsResponse,
+} from './rtr500';
 
 export const api = {
   session: () => request<SessionInfo>('/api/session'),
@@ -231,6 +239,34 @@ export const api = {
     request<DataPreviewResponse>(`/api/data/preview?kind=${kind}&fileId=${encodeURIComponent(fileId)}`),
   dataLegacyCheck: (input: { serial: string; yyyymm: string }) =>
     request<DataLegacyCheckResponse>('/api/data/legacy-check', { method: 'POST', body: JSON.stringify(input) }),
+  /* ===== v1.7.0: RTR500B／RTR-500シリーズ対応 ===== */
+  rtr500Units: () => request<Rtr500UnitsResponse>('/api/rtr500/units'),
+  rtr500SaveBase: (input: {
+    id?: string;
+    name: string;
+    model: string;
+    serial: string;
+    method: Rtr500Method;
+    note: string;
+  }) =>
+    request<{ base: { id: string; name: string; model: string; serial: string; method: Rtr500Method; note: string }; units: Rtr500UnitsResponse }>(
+      '/api/rtr500/units',
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  rtr500DeleteBase: (id: string) =>
+    request<{ removed: boolean; name: string; units: Rtr500UnitsResponse }>(
+      `/api/rtr500/units?id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  rtr500SetLink: (input: { serial: string; baseSerial: string; childModel?: string; method?: Rtr500Method }) =>
+    request<{ units: Rtr500UnitsResponse }>('/api/rtr500/links', { method: 'POST', body: JSON.stringify(input) }),
+  rtr500Import: (rows: Array<Rtr500ImportRow & { line: number }>) =>
+    request<Rtr500ImportResponse>('/api/rtr500/import', { method: 'POST', body: JSON.stringify({ rows }) }),
+  rtr500Diagnose: (input: { serial: string; from?: string; to?: string; baseSerial?: string }) =>
+    request<Rtr500DiagnosisResponse & { api: { status: Rtr500ApiStatus } }>('/api/rtr500/diagnose', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   dataFileUrl: (kind: 'daily' | 'monthly', fileId: string) =>
     `/api/data/file?kind=${kind}&fileId=${encodeURIComponent(fileId)}`,
 };

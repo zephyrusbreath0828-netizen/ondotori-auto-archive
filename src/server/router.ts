@@ -14,6 +14,7 @@ import { backupRetry, backupRun, backupSaveSettings, backupStatus, backupVerify,
 import { analysisExcelDownload, analysisExcelFolder, analysisExcelGenerate, analysisExcelSave, analysisMonthly, analysisStatus, analysisUpdatePolicy } from './routes/analysis.js';
 import { monthlyBackupRun, monthlyBackupStatus } from './routes/monthlyBackup.js';
 import { dataFileDownload, dataFiles, dataLegacyCheck, dataPreview } from './routes/data.js';
+import { rtr500Diagnose, rtr500Import, rtr500SetLink, rtr500Units } from './routes/rtr500.js';
 
 /**
  * 内部ルーター。ファイル名ではなくこの表で振り分けるため、
@@ -121,6 +122,12 @@ const ROUTES: Record<string, Route> = {
   // v1.1.1: WebStorage 登録機器の一覧と稼働状態
   '/monthly/registered': { methods: ['GET'], run: listRegisteredDevices },
   '/monthly/status': { methods: ['POST'], run: fetchDeviceStatus },
+
+  // v1.7.0: RTR500B／RTR-500シリーズ対応（親機・子機の管理、関連付け、CSV一括登録、取得診断）
+  '/rtr500/units': { methods: ['GET', 'POST', 'DELETE'], run: rtr500Units },
+  '/rtr500/links': { methods: ['POST'], run: rtr500SetLink },
+  '/rtr500/import': { methods: ['POST'], run: rtr500Import },
+  '/rtr500/diagnose': { methods: ['POST'], run: rtr500Diagnose },
 
   // v1.2.0: Box OAuth 2.0 連携（接続・状態・フォルダ選択・テストCSV保存）
   '/box/status': { methods: ['GET'], run: boxStatus },

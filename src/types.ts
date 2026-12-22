@@ -866,6 +866,12 @@ export interface MonthlyBackupDeviceView {
     missingRows: number;
     message: string;
   } | null;
+  /** v1.7.0: 取得経路（tr7 = 既存API / rtr500 = RTR500B専用API / unsupported = 取得できない） */
+  apiRoute?: 'tr7' | 'rtr500' | 'unsupported';
+  baseSerial?: string | null;
+  childModel?: string | null;
+  apiLabel?: string;
+  apiReason?: string;
   status: 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
   message: string;
   errors: string[];

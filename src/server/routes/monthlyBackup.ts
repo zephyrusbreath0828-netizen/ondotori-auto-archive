@@ -37,6 +37,12 @@ import {
   verifyMonthlyCsv,
   type MonthlyCsvState,
 } from './monthlyCsv.js';
+import {
+  fetchRtr500Range,
+  readRtr500State,
+  resolveDeviceRoute,
+  type Rtr500State,
+} from '../lib/rtr500.js';
 
 /* ================================ 定数 ================================ */
 
@@ -93,6 +99,12 @@ export interface MonthlyDeviceView {
   status: 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
   message: string;
   errors: string[];
+  /** v1.7.0: 取得経路の判定結果（tr7 = 既存API / rtr500 = RTR500B専用API / unsupported = 取得できない） */
+  apiRoute: 'tr7' | 'rtr500' | 'unsupported';
+  baseSerial: string | null;
+  childModel: string | null;
+  apiLabel: string;
+  apiReason: string;
   startedAt: number;
   finishedAt: number | null;
 }
@@ -213,6 +225,7 @@ async function createJob(
   year: number,
   month: number,
   folder: { id: string; name: string },
+  units: Rtr500State,
 ): Promise<MonthlyJobView> {
   const identities = await loadIdentities(ctx, creds);
   const today = jstDateOf(Math.floor(Date.now() / 1000));
@@ -224,6 +237,7 @@ async function createJob(
   const devices: MonthlyDeviceView[] = serials.map((serial) => {
     const ident = identities.get(serial);
     const dates = planMissingDates(mcsv.months[serial]?.[yyyymm] ?? null, year, month, today);
+    const route = resolveDeviceRoute(units, serial, ident.model ?? null);
     return {
       serial,
       fileBase: ident.base,
@@ -251,6 +265,11 @@ async function createJob(
       status: 'running',
       message: '開始待ち',
       errors: [],
+      apiRoute: route.kind,
+      baseSerial: route.baseSerial,
+      childModel: route.childModel,
+      apiLabel: route.apiLabel,
+      apiReason: route.apiReason,
       startedAt: 0,
       finishedAt: null,
     };
@@ -282,11 +301,19 @@ function retryJob(
   folder: { id: string; name: string },
   mcsv: MonthlyCsvState,
   today: string,
+  units: Rtr500State,
 ): MonthlyJobView {
   const devices: MonthlyDeviceView[] = targets.map((d) => {
     const dates = planMissingDates(mcsv.months[d.serial]?.[src.yyyymm] ?? null, src.year, src.month, today);
+    // 親機の登録・関連付けが直っている場合に備えて、再実行のたびに取得経路を判定し直す
+    const route = resolveDeviceRoute(units, d.serial, d.childModel ?? null);
     return {
       ...d,
+      apiRoute: route.kind,
+      baseSerial: route.baseSerial,
+      childModel: route.childModel,
+      apiLabel: route.apiLabel,
+      apiReason: route.apiReason,
       phase: dates.length > 0 ? 'days' : 'monthly',
       stage: dates.length > 0 ? 'fetch' : 'generate',
       nextDate: dates[0] ?? null,
@@ -385,6 +412,20 @@ async function processJob(
     if (dev.phase === 'done') continue;
     if (!dev.startedAt) dev.startedAt = Date.now();
 
+    /* ---- 0. API非対応（FTP送信・RTR500BC・旧RTR-500シリーズ親機・親機未設定）は API を呼ばず、理由を表示して失敗にする ---- */
+    if ((dev.apiRoute ?? 'tr7') === 'unsupported') {
+      dev.phase = 'done';
+      dev.stage = 'done';
+      dev.finishedAt = Date.now();
+      dev.status = 'failed';
+      dev.fetchOk = false;
+      dev.saveOk = false;
+      dev.message = `取得できません（${dev.apiLabel || 'API非対応'}）: ${dev.apiReason || '専用APIの対象外です。'}`;
+      dev.errors.push(dev.message);
+      await persist(ctx, store, job);
+      continue;
+    }
+
     /* ---- 1. T&D WebStorage から取得 → 既存照合・重複検出・不足補完 → 原本CSV保存 → 再取得照合 ---- */
     if (dev.phase === 'days') {
       dev.stage = 'fetch';
@@ -400,7 +441,18 @@ async function processJob(
         const dayEnd = dayStart + DAY_SEC;
         const windowEnd = Math.min(dayEnd, nowSec());
         try {
-          const api = await fetchDay(creds, dev.serial, dayStart, windowEnd - 1);
+          // v1.7.0: RTR500B専用API（HTTPS・RTR500BW/RTR500BMが親機）と TR7 シリーズの取得処理を分岐する
+          const api =
+            (dev.apiRoute ?? 'tr7') === 'rtr500'
+              ? (
+                  await fetchRtr500Range(creds, {
+                    serial: dev.serial,
+                    baseSerial: dev.baseSerial ?? '',
+                    fromSec: dayStart,
+                    toSec: windowEnd - 1,
+                  })
+                ).data
+              : await fetchDay(creds, dev.serial, dayStart, windowEnd - 1);
           const fetchedAtJst = jstDateTime(nowSec());
           // v1.6.0: 日次CSVを個別に作らず、その月の月次CSVへ統合して新バージョンとして保存・検証する
           const outcome = await accumulateDay(
@@ -497,10 +549,15 @@ async function processJob(
           dev.status = 'ok';
           dev.saveOk = true;
           dev.message = `月次CSVへ統合・確認済み（${m.rows}件・${m.missingDays}日は観測データなし）。この実行で${dev.daysDone}日分を統合（新規${dev.rowsAdded}件 / 訂正${dev.rowsCorrected}件）`;
+          if (dev.daysDone > 0 && dev.fetchedRows === 0) {
+            dev.message = `対象期間に観測データがありませんでした（API応答0件・${dev.daysDone}日分を確認）。Boxへの保存内容は変更していません。`;
+          }
+          if (dev.apiRoute === 'rtr500') dev.message = `［RTR500B専用API｜親機 ${dev.baseSerial ?? '-'}］${dev.message}`;
         } else if (m.status === 'skipped') {
           dev.status = 'skipped';
           dev.saveOk = false;
-          dev.message = m.message;
+          dev.message = dev.fetchedRows === 0 ? `観測データが0件でした: ${m.message}` : m.message;
+          if (dev.apiRoute === 'rtr500') dev.message = `［RTR500B専用API｜親機 ${dev.baseSerial ?? '-'}］${dev.message}`;
         } else {
           dev.status = dev.filesSaved > 0 || dev.filesVerified > 0 ? 'partial' : 'failed';
           dev.saveOk = false;
@@ -641,8 +698,9 @@ export async function monthlyBackupRun(req: VercelRequest, res: VercelResponse):
       const folder = await readyFolder(res, ctx);
       if (!folder) return;
       const mcsv = await readMonthlyCsvState(ctx);
+      const unitsForRetry = await readRtr500State(ctx);
       const todayJst = jstDateOf(Math.floor(Date.now() / 1000));
-      job = retryJob(src, targets, folder, mcsv, todayJst);
+      job = retryJob(src, targets, folder, mcsv, todayJst, unitsForRetry);
       store.jobs = [...store.jobs, job].slice(-MAX_JOBS);
       store.currentJobId = job.jobId;
       await writeJobStore(ctx, store);
@@ -691,7 +749,7 @@ export async function monthlyBackupRun(req: VercelRequest, res: VercelResponse):
       }
       const folder = await readyFolder(res, ctx);
       if (!folder) return;
-      job = await createJob(ctx, creds.values, serials, year, month, folder);
+      job = await createJob(ctx, creds.values, serials, year, month, folder, await readRtr500State(ctx));
       store.jobs = [...store.jobs, job].slice(-MAX_JOBS);
       store.currentJobId = job.jobId;
       await writeJobStore(ctx, store);

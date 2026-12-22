@@ -384,6 +384,8 @@ export interface DeviceIdentity {
   name: string;
   groupName: string;
   base: string;
+  /** v1.7.0: WebStorage の機器一覧が返す型式（取得経路の判定に使う。不明は undefined） */
+  model?: string;
 }
 
 interface IdentitySet {
@@ -393,14 +395,14 @@ interface IdentitySet {
 }
 
 interface WsCurrentResponse {
-  devices?: Array<{ serial?: string; name?: string; group?: { name?: string } }>;
+  devices?: Array<{ serial?: string; name?: string; model?: string; group?: { name?: string } }>;
 }
 
 export async function loadIdentities(
   ctx: AnalysisContext,
   creds: { apiKey: string; loginId: string; loginPass: string } | null,
 ): Promise<IdentitySet> {
-  const entries = new Map<string, { name: string; groupName: string }>();
+  const entries = new Map<string, { name: string; groupName: string; model: string }>();
   const settingsSerials: string[] = [];
 
   // 1) 自動バックアップの設定に保存された対象機器（名前・グループ名）
@@ -412,7 +414,7 @@ export async function loadIdentities(
         const serial = String(d.serial ?? '').trim().toUpperCase();
         if (!/^[0-9A-Z]{8}$/.test(serial)) continue;
         settingsSerials.push(serial);
-        entries.set(serial, { name: String(d.name ?? '').trim(), groupName: String(d.groupName ?? '').trim() });
+        entries.set(serial, { name: String(d.name ?? '').trim(), groupName: String(d.groupName ?? '').trim(), model: '' });
       }
     }
   } catch {
@@ -430,7 +432,7 @@ export async function loadIdentities(
       for (const d of res.data.devices ?? []) {
         const serial = String(d.serial ?? '').trim().toUpperCase();
         if (!/^[0-9A-Z]{8}$/.test(serial)) continue;
-        entries.set(serial, { name: String(d.name ?? '').trim(), groupName: String(d.group?.name ?? '').trim() });
+        entries.set(serial, { name: String(d.name ?? '').trim(), groupName: String(d.group?.name ?? '').trim(), model: String(d.model ?? '').trim() });
       }
     } catch {
       /* レート制限・未設定などは無視して保存済みの名前で続行する */
@@ -448,6 +450,7 @@ export async function loadIdentities(
       name: e.name || serial,
       groupName: e.groupName,
       base: deviceBaseName(e.groupName, e.name, serial, (counts.get(`${e.groupName}\u0000${e.name}`) ?? 0) > 1),
+      model: e.model || undefined,
     }))
     .sort((a, b) => a.serial.localeCompare(b.serial));
   const map = new Map(list.map((d) => [d.serial, d]));
